@@ -46,7 +46,10 @@ function ticks(lo, hi, n = 5) {
   return out;
 }
 function setup(cv) {
-  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = +cv.getAttribute("height");
+  // 논리 높이는 처음 한 번만 읽어 둔다: cv.height 를 바꾸면 height 속성도 바뀌므로, 매번 속성을 읽으면
+  // 화면 배율이 100%가 아닐 때 다시 그릴 때마다 캔버스가 커진다
+  if (!cv.dataset.h) cv.dataset.h = cv.getAttribute("height");
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = +cv.dataset.h;
   cv.style.height = h + "px";
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   const c = cv.getContext("2d");
