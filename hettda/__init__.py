@@ -31,8 +31,8 @@ from .pipeline import analyze, Result, prepare, default_params  # noqa: E402
 from .distances import bottleneck, wasserstein  # noqa: E402
 from .features import betti_curve, landscape, persistence_image, summary  # noqa: E402
 from .significance import bootstrap_band  # noqa: E402
-from .cycles import h1_cycle  # noqa: E402
+from .cycles import h1_cycle, cycle  # noqa: E402
 
 __all__ = ["analyze", "Result", "prepare", "default_params", "bottleneck", "wasserstein", "betti_curve", "landscape",
-           "persistence_image", "summary", "bootstrap_band", "h1_cycle"]
+           "persistence_image", "summary", "bootstrap_band", "h1_cycle", "cycle"]
 __version__ = "1.0"

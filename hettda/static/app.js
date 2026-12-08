@@ -2,7 +2,23 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const KIND = { points: "점구름", distance: "거리행렬", timeseries: "시계열", graph: "그래프" };
-const DIMVAR = ["--h0", "--h1", "--h2", "--h3"];
+const DIMVAR = ["--h0", "--h1", "--h2", "--h3", "--h4", "--h5", "--h6", "--h7"];
+const NV = DIMVAR.length;
+const WHAT = ["연결 성분", "고리", "빈 공간"];
+// 차수마다 다른 모양 (색만으로 구분하지 않도록): 원, 삼각형, 사각형, 마름모, 역삼각형, 오각형, 육각형, 십자
+function shapePts(k) {
+  const poly = (n, rot, sc = 1) => Array.from({ length: n }, (_, i) => { const a = rot + (i * 2 * Math.PI) / n; return [Math.cos(a) * sc, Math.sin(a) * sc]; });
+  switch (Math.min(k, NV - 1)) {
+    case 0: return null;
+    case 1: return poly(3, -Math.PI / 2, 1.2);
+    case 2: return poly(4, Math.PI / 4, 1.25);
+    case 3: return poly(4, 0, 1.25);
+    case 4: return poly(3, Math.PI / 2, 1.2);
+    case 5: return poly(5, -Math.PI / 2, 1.15);
+    case 6: return poly(6, 0, 1.1);
+    default: return [[-0.35, -1.15], [0.35, -1.15], [0.35, -0.35], [1.15, -0.35], [1.15, 0.35], [0.35, 0.35], [0.35, 1.15], [-0.35, 1.15], [-0.35, 0.35], [-1.15, 0.35], [-1.15, -0.35], [-0.35, -0.35]];
+  }
+}
 const MAXBARS = 150;
 
 const S = { list: [], cur: null, data: {}, view: "diagram", hidden: new Set(), sel: null, cycle: null, tab: "explore",
@@ -18,7 +34,7 @@ async function api(path, opt) {
 }
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-const dimColor = (k) => css(DIMVAR[Math.min(k, 3)]);
+const dimColor = (k) => css(DIMVAR[Math.min(k, NV - 1)]);
 function fmt(x) {
   if (x === null || x === undefined || !isFinite(x)) return "∞";
   const a = Math.abs(x);
@@ -60,15 +76,14 @@ function setup(cv) {
 }
 function glyph(c, k, x, y, r) {
   c.beginPath();
-  if (k === 0) c.arc(x, y, r, 0, 6.2832);
-  else if (k === 1) { c.moveTo(x, y - r * 1.15); c.lineTo(x + r * 1.1, y + r * 0.85); c.lineTo(x - r * 1.1, y + r * 0.85); c.closePath(); }
-  else if (k === 2) c.rect(x - r * 0.9, y - r * 0.9, r * 1.8, r * 1.8);
-  else { c.moveTo(x, y - r * 1.25); c.lineTo(x + r * 1.1, y); c.lineTo(x, y + r * 1.25); c.lineTo(x - r * 1.1, y); c.closePath(); }
+  const P = shapePts(k);
+  if (!P) { c.arc(x, y, r, 0, 6.2832); return; }
+  P.forEach(([px, py], i) => (i ? c.lineTo(x + px * r, y + py * r) : c.moveTo(x + px * r, y + py * r)));
+  c.closePath();
 }
 function glyphSvg(k) {
-  const col = `var(${DIMVAR[Math.min(k, 3)]})`;
-  const sh = [`<circle cx="6" cy="6" r="4.5" fill="${col}"/>`, `<path d="M6 1 L11 10.5 H1z" fill="${col}"/>`,
-              `<rect x="1.5" y="1.5" width="9" height="9" fill="${col}"/>`, `<path d="M6 .5 L11 6 L6 11.5 L1 6z" fill="${col}"/>`][Math.min(k, 3)];
+  const col = `var(${DIMVAR[Math.min(k, NV - 1)]})`, P = shapePts(k);
+  const sh = P ? `<polygon points="${P.map(([x, y]) => `${(6 + x * 4.4).toFixed(2)},${(6 + y * 4.4).toFixed(2)}`).join(" ")}" fill="${col}"/>` : `<circle cx="6" cy="6" r="4.5" fill="${col}"/>`;
   return `<svg class="glyph" viewBox="0 0 12 12" aria-hidden="true">${sh}</svg>`;
 }
 const tip = $("#tip");
@@ -201,10 +216,9 @@ function renderRun() {
 function renderTiles() {
   const r = res(), el = $("#tiles");
   el.innerHTML = "";
-  const what = ["연결 성분", "고리", "빈 공간", "3차원 구멍"];
   r.dgms.forEach((g, k) => {
     const s = r.summary[k], sg = r.sig ? r.sig.significant[k].reduce((a, b) => a + b, 0) : null;
-    el.insertAdjacentHTML("beforeend", `<div class="tile"><div class="k">${glyphSvg(k)}H${k} · ${what[k] || ""}</div>
+    el.insertAdjacentHTML("beforeend", `<div class="tile"><div class="k">${glyphSvg(k)}H${k} · ${WHAT[k] || k + "차원 구멍"}</div>
       <div class="v">${sg !== null ? num(sg) : num(s.bars)}</div>
       <div class="s">${sg !== null ? `유의한 막대 (전체 ${num(s.bars)}개)` : "막대"} · 가장 긴 유한 막대 ${fmt(s.max_persistence)}${s.essential ? ` · 죽지 않는 막대 ${s.essential}` : ""}</div></div>`);
   });
@@ -283,7 +297,7 @@ function drawDiagram(r) {
     }
   });
   markSel(c, mainHit);
-  $("#mainCap").textContent = "대각선에서 멀수록 오래 사는 특징입니다." + (r.sig ? " 점선 아래의 흐린 점은 표본 잡음과 구분되지 않습니다." : "") + " H1 점을 누르면 그 고리를 데이터 위에 그립니다.";
+  $("#mainCap").textContent = "대각선에서 멀수록 오래 사는 특징입니다." + (r.sig ? " 점선 아래의 흐린 점은 표본 잡음과 구분되지 않습니다." : "") + " 점을 누르면 그 특징의 대표(성분, 고리, 곡면…)를 데이터 위에 그립니다.";
 }
 function markSel(c, hits) {
   for (const s of [S.hover, S.sel]) {
@@ -327,7 +341,7 @@ function drawBarcode(r) {
     y += n * rowH + gap;
   }
   markSel(c, mainHit);
-  $("#mainCap").textContent = (cut ? `차수마다 긴 막대 ${per}개까지만 그립니다 (전체는 막대 표와 CSV에). ` : "") + (r.sig ? "흐린 막대는 표본 잡음과 구분되지 않습니다. " : "") + "H1 막대를 누르면 그 고리를 데이터 위에 그립니다.";
+  $("#mainCap").textContent = (cut ? `차수마다 긴 막대 ${per}개까지만 그립니다 (전체는 막대 표와 CSV에). ` : "") + (r.sig ? "흐린 막대는 표본 잡음과 구분되지 않습니다. " : "") + "막대를 누르면 그 특징의 대표를 데이터 위에 그립니다.";
 }
 function hitMain(ev) {
   const cv = $("#cvMain"), b = cv.getBoundingClientRect(), x = ev.clientX - b.left, y = ev.clientY - b.top;
@@ -361,13 +375,14 @@ async function pick(k, i) {
   drawMain(); renderTable(); drawData();
   const cap = $("#dataCap"), r = res(), [b, d] = r.dgms[k][i];
   const head = `H${k} #${i + 1} (birth ${fmt(b)}, death ${fmt(d)})`;
-  if (k !== 1) { cap.textContent = `${head}: 대표 사이클은 H1 막대에서만 그립니다.`; return; }
-  cap.textContent = `${head}: 대표 사이클을 구하는 중…`;
+  cap.textContent = `${head}: 대표를 구하는 중…`;
   try {
-    const id = S.cur, cy = await api(`/api/cycle?id=${id}&bar=${i}`);
+    const id = S.cur, cy = await api(`/api/cycle?id=${id}&dim=${k}&bar=${i}`);
     if (S.cur !== id || !S.sel || S.sel.k !== k || S.sel.i !== i) return;
     S.cycle = cy;
-    cap.textContent = cy.kind ? `${head}: 변 ${cy.edges.length}개, 길이 ${fmt(cy.length)}의 ${cy.kind === "loop" ? "닫힌 길" : "사이클"}. ${cy.note}` : `${head}: ${cy.note}`;
+    const desc = !cy.kind ? "" : k === 0 ? "" : k === 1 ? `변 ${cy.edges.length}개, 길이 ${fmt(cy.length)}의 ${cy.kind === "loop" ? "닫힌 길" : "사이클"}. `
+      : `${k === 2 ? "삼각형" : k + "차원 단체"} ${num(cy.simplices.length)}개로 된 ${k}차원 사이클 (꼭짓점 ${num(cy.vertices.length)}개). `;
+    cap.textContent = `${head}: ${desc}${cy.note}`;
   } catch (e) { cap.textContent = `${head}: ${e.message}`; }
   drawData();
 }
@@ -411,18 +426,26 @@ function drawData() {
   }
   c.fillStyle = rgba(css("--ink"), n > 3000 ? 0.35 : 0.5);
   for (const q of Q) c.fillRect(X(q) - ps / 2, Y(q) - ps / 2, ps, ps);
-  if (S.cycle && S.cycle.edges.length) {
-    const col = dimColor(1);
-    c.strokeStyle = css("--surface"); c.lineWidth = 5; c.lineJoin = "round"; c.lineCap = "round";
-    const path = () => { c.beginPath(); for (const [a, b] of S.cycle.edges) { c.moveTo(X(Q[a]), Y(Q[a])); c.lineTo(X(Q[b]), Y(Q[b])); } c.stroke(); };
-    path(); c.strokeStyle = col; c.lineWidth = 2.5; path();
+  const cy = S.cycle;
+  if (cy && cy.kind) {
+    const k = cy.dim || 0, col = dimColor(k), vs = cycVerts(cy);
+    c.lineJoin = "round"; c.lineCap = "round";
+    if (k === 2) {
+      c.fillStyle = rgba(col, 0.22);
+      for (const [a, b, d] of cy.simplices) { c.beginPath(); c.moveTo(X(Q[a]), Y(Q[a])); c.lineTo(X(Q[b]), Y(Q[b])); c.lineTo(X(Q[d]), Y(Q[d])); c.closePath(); c.fill(); }
+    }
+    const path = () => { c.beginPath(); for (const [a, b] of cy.edges) { c.moveTo(X(Q[a]), Y(Q[a])); c.lineTo(X(Q[b]), Y(Q[b])); } c.stroke(); };
+    if (k <= 1) { c.strokeStyle = css("--surface"); c.lineWidth = 5; path(); }
+    c.strokeStyle = k <= 1 ? col : rgba(col, 0.75); c.lineWidth = k <= 1 ? 2.5 : 1; path();
     c.fillStyle = col;
-    const vs = new Set(S.cycle.edges.flat());
-    for (const v of vs) { c.beginPath(); c.arc(X(Q[v]), Y(Q[v]), 3, 0, 6.2832); c.fill(); }
+    const pr = k === 0 ? (vs.length > 400 ? 2 : 3.2) : k === 1 ? 3 : 1.8;
+    for (const v of vs) { c.beginPath(); c.arc(X(Q[v]), Y(Q[v]), pr, 0, 6.2832); c.fill(); }
+    if (k === 0) for (const v of cy.edges.flat()) { c.strokeStyle = col; c.lineWidth = 1.5; c.beginPath(); c.arc(X(Q[v]), Y(Q[v]), 6, 0, 6.2832); c.stroke(); }
   }
   if (r.view.note) { c.fillStyle = ink2; c.textAlign = "left"; c.fillText(r.view.note, 8, h - 8); }
   drawSeries(r);
 }
+function cycVerts(cy) { return cy.vertices && cy.vertices.length ? cy.vertices : [...new Set(cy.edges.flat())]; }
 function drawSeries(r) {
   const cv = $("#cvSeries");
   cv.hidden = !r.series;
@@ -434,10 +457,10 @@ function drawSeries(r) {
   c.strokeStyle = rgba(css("--ink"), 0.7); c.lineWidth = 1; c.beginPath();
   s.forEach((v, i) => { if (v !== null) i ? c.lineTo(X(i), Y(v)) : c.moveTo(X(i), Y(v)); });
   c.stroke();
-  if (S.cycle && S.cycle.edges.length && r.index) {
-    c.fillStyle = dimColor(1);
+  if (S.cycle && S.cycle.kind && r.index) {
+    c.fillStyle = dimColor(S.cycle.dim || 0);
     const step = r.series_step || 1;
-    for (const v of new Set(S.cycle.edges.flat())) {
+    for (const v of cycVerts(S.cycle)) {
       const i = Math.min(n - 1, Math.round(r.index[v] / step));
       if (s[i] !== null) { c.beginPath(); c.arc(X(i), Y(s[i]), 2.5, 0, 6.2832); c.fill(); }
     }
@@ -475,7 +498,7 @@ function drawBetti() {
     const Y = (v) => bot - (v / m) * (bot - top);
     c.strokeStyle = rule; c.beginPath(); c.moveTo(L, bot); c.lineTo(w - R, bot); c.stroke();
     c.fillStyle = ink2; c.textAlign = "right"; c.fillText(num(m), L - 7, top + 8); c.fillText("0", L - 7, bot);
-    c.textAlign = "right"; c.fillText("β" + "₀₁₂₃"[Math.min(k, 3)], w - R - 4, top + 8);
+    c.textAlign = "right"; c.fillText("β" + "₀₁₂₃₄₅₆₇₈"[Math.min(k, 8)], w - R - 4, top + 8);
     c.strokeStyle = dimColor(k); c.lineWidth = 2; c.beginPath();
     for (let i = 0; i <= N; i++) { const x = X((mx * i) / N), y = Y(a[i]); if (i) { c.lineTo(x, Y(a[i - 1])); c.lineTo(x, y); } else c.moveTo(x, y); }
     c.stroke(); c.lineWidth = 1;

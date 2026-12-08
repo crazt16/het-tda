@@ -299,16 +299,23 @@ class H(BaseHTTPRequestHandler):
         with S.lock:
             d = _get(q["id"])
             res = d["res"]
-            if res is None or len(res.dgms) < 2:
-                raise ValueError("H1 결과가 없습니다.")
-            rev = d["rev"]
-            E = d["cyc_edges"]
-        if E is None:
-            E = cycles.trimmed_edges(res)
+            dim = int(q.get("dim", 1))
+            if res is None or not 0 <= dim < len(res.dgms):
+                raise ValueError(f"H{dim} 결과가 없습니다. 최고 차수를 {dim} 이상으로 두고 계산하세요.")
+            bar = int(q["bar"])
+            if not 0 <= bar < len(res.dgms[dim]):
+                raise ValueError("그런 막대가 없습니다.")
+            rr = d["res_rev"]
+            cache = d["cyc_edges"] if isinstance(d["cyc_edges"], dict) else {}
+            E = cache.get(dim)
+        if E is None and dim >= 1:
+            E = cycles.trimmed_edges(res, dim=dim)
             with S.lock:
-                if d["rev"] == rev:
-                    d["cyc_edges"] = E
-        c = cycles.h1_cycle(res, int(q["bar"]), edges=E)
+                if d["res_rev"] == rr:
+                    if not isinstance(d["cyc_edges"], dict):
+                        d["cyc_edges"] = {}
+                    d["cyc_edges"][dim] = E
+        c = cycles.cycle(res, dim, bar, edges=E)
         self._send(200, c)
 
     def _vector(self, q):

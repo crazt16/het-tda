@@ -7,6 +7,8 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 40
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -70,6 +72,14 @@ jobs:
       - name: Clean test leftovers
         shell: pwsh
         run: Get-ChildItem -Recurse -Directory -Filter __pycache__ dist | Remove-Item -Recurse -Force
+
+      - name: Publish the DLLs to the windows-dll branch
+        shell: bash
+        run: |
+          mkdir pub && cp het/*.dll pub/ && cd pub
+          git init -q && git checkout -q -b windows-dll
+          git add . && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "DLLs built from $GITHUB_SHA"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" windows-dll
 
       - uses: actions/upload-artifact@v4
         with:

@@ -127,6 +127,35 @@ for i in range(2):
     okc &= not any(np.allclose(x, res.dgms[1][i]) for x in d2) and len(d2) == len(res.dgms[1]) - 1
 check("cycles: coning off the cycle removes exactly its bar", okc)
 
+# 모든 차수: H2 사이클은 경계가 0인 삼각형들의 모임이고 모든 막대에서 찾아진다; H0은 합쳐지는 성분
+from collections import Counter  # noqa: E402
+
+
+def closed(c):
+    cnt = Counter()
+    for s_ in c["simplices"]:
+        for j in range(len(s_)):
+            cnt[tuple(s_[:j] + s_[j + 1:])] += 1
+    return bool(c["simplices"]) and all(x % 2 == 0 for x in cnt.values())
+
+
+E2 = cycles.trimmed_edges(rt, dim=2)
+okh = all(closed(cycles.cycle(rt, 2, i, edges=E2)) for i in range(len(rt.dgms[2])))
+check(f"cycles: torus H2 ({len(rt.dgms[2])} bars), every one a closed surface", okh)
+c2 = cycles.cycle(rt, 2, 0, edges=E2)
+check("cycles: the torus's long H2 bar is a large surface", len(c2["simplices"]) > 500 and len(c2["vertices"]) > 300, len(c2["simplices"]))
+rs = hettda.analyze(samples.sphere(), maxdim=2, threshold=0.9)
+ce = cycles.cycle(rs, 2, 0)
+check("cycles: essential H2 bar (sphere below its death scale)", np.isinf(rs.dgms[2][0, 1]) and ce["kind"] == "essential" and closed(ce))
+X4 = np.random.default_rng(0).normal(size=(120, 4))
+X4 /= np.linalg.norm(X4, axis=1, keepdims=True)
+r4 = hettda.analyze(X4, maxdim=3)
+c3 = cycles.cycle(r4, 3, 0)
+check("cycles: H3 of points on a 3-sphere", len(r4.dgms[3]) >= 1 and closed(c3) and len(c3["simplices"][0]) == 4)
+rb = hettda.analyze(samples.blobs(), maxdim=0)
+c0 = cycles.cycle(rb, 0, 1)
+check("cycles: H0 bar = a merging component", c0["kind"] == "component" and 50 < len(c0["vertices"]) < 200 and len(c0["edges"]) == 1, len(c0["vertices"]))
+
 # ---- 유의성
 _, raw, prm = samples.make("circle")
 prep = pipeline.prepare(raw, prm)
@@ -185,6 +214,10 @@ try:
     check("api: run", d["status"] == "done" and len(d["result"]["dgms"]) == 3 and d["result"]["view"]["dims"] == 3, d.get("error"))
     c = call(f"/api/cycle?id={m['id']}&bar=0")
     check("api: cycle", c["kind"] in ("loop", "chain") and len(c["edges"]) > 10)
+    c = call(f"/api/cycle?id={m['id']}&dim=2&bar=0")
+    check("api: cycle in degree 2", c["dim"] == 2 and len(c["simplices"]) > 500 and len(c["simplices"][0]) == 3)
+    c = call(f"/api/cycle?id={m['id']}&dim=0&bar=3")
+    check("api: cycle in degree 0", c["kind"] == "component" and len(c["vertices"]) >= 1)
     v = call(f"/api/vector?id={m['id']}&dim=1&res=12")
     check("api: vector", len(v["image"]) == 12 and len(v["landscape"]) == 5)
     check("api: exports", all(len(call(f"/api/export?id={m['id']}&what={w_}")) > 100 for w_ in ("diagram", "features", "betti", "json")))

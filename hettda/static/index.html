@@ -65,7 +65,7 @@
 
       <form id="params" class="params" onsubmit="return false">
         <label class="field"><span>최고 차수</span>
-          <select name="maxdim"><option value="0">H0 (성분)</option><option value="1">H1까지 (고리)</option><option value="2">H2까지 (빈 공간)</option><option value="3">H3까지</option></select></label>
+          <input name="maxdim" type="number" min="0" max="8" step="1" value="1" title="H0부터 이 차수까지 계산합니다 (0–8). 차수가 높을수록 오래 걸립니다."></label>
         <label class="field"><span>스케일 상한</span>
           <select id="thrMode"><option value="auto">자동 (막대를 잃지 않는 최소)</option><option value="value">값으로</option><option value="quantile">쌍 거리 분위수로</option></select></label>
         <label class="field" id="thrValWrap" hidden><span id="thrValLabel">값</span><input id="thrVal" type="number" step="any" min="0"></label>
