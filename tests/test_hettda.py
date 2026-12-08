@@ -1,0 +1,227 @@
+"""python tests/test_hettda.py  — 코어와 웹 API 점검 (빌드 후 실행)."""
+import json
+import os
+import sys
+import time
+import urllib.request
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import hettda  # noqa: E402
+from hettda import cycles, features, io as tio, pipeline, samples, significance  # noqa: E402
+from hettda.distances import bottleneck, wasserstein  # noqa: E402
+from scipy.optimize import linear_sum_assignment  # noqa: E402
+
+fails = []
+
+
+def check(name, ok, extra=None):
+    print(("ok   " if ok else "FAIL ") + name + ("" if extra is None or (isinstance(extra, str) and not extra) else " " + str(extra)), flush=True)
+    if not ok:
+        fails.append(name)
+
+
+def pers(d):
+    return np.sort(np.where(np.isinf(d[:, 1]), np.inf, d[:, 1] - d[:, 0]))[::-1]
+
+
+# ---- 알려진 모양
+r = hettda.analyze(samples.circle(), maxdim=1)
+p1 = pers(r.dgms[1])
+check("circle: one long H1 bar", p1[0] > 1.0 and p1[1] < 0.1, p1[:2])
+check("circle: one essential H0", int(np.isinf(r.dgms[0][:, 1]).sum()) == 1)
+r = hettda.analyze(samples.two_circles(), maxdim=1)
+p1 = pers(r.dgms[1])
+check("two circles: two long H1 bars", p1[1] > 0.4 and p1[2] < 0.1, p1[:3])
+rt = hettda.analyze(samples.torus(), maxdim=2)
+p1, p2 = pers(rt.dgms[1]), pers(rt.dgms[2])
+check("torus: two long H1 bars, one long H2 bar", p1[1] > 1.0 and p1[2] < 0.5 and p2[0] > 0.6 and p2[1] < 0.2, (p1[:3], p2[:2]))
+r = hettda.analyze(samples.sphere(), maxdim=2)
+p1, p2 = pers(r.dgms[1]), pers(r.dgms[2])
+check("sphere: no long H1, one long H2", p1[0] < 0.4 and p2[0] > 1.0, (p1[0], p2[0]))
+X = samples.circle(120)
+from scipy.spatial.distance import pdist, squareform  # noqa: E402
+a = hettda.analyze(X, maxdim=1)
+b = hettda.analyze(squareform(pdist(X)), kind="distance", maxdim=1)
+check("points and distance matrix agree", all(np.allclose(np.sort(x, axis=0), np.sort(y, axis=0)) for x, y in zip(a.dgms, b.dgms)))
+r = hettda.analyze(samples.periodic_series(), kind="timeseries", maxdim=1, embed_dim=2)
+check("periodic series: one long H1 bar", pers(r.dgms[1])[0] > 1.0 and pers(r.dgms[1])[1] < 0.2)
+E = samples.ring_graph(30, 0)
+r = hettda.analyze(E, kind="graph", maxdim=1)
+check("30-cycle graph: H1 bar (1, 10)", len(r.dgms[1]) == 1 and tuple(r.dgms[1][0]) == (1.0, 10.0), r.dgms[1])
+r = hettda.analyze(np.c_[E, np.linspace(1, 2, len(E))], kind="graph", maxdim=1, graph_mode="flag")
+check("weighted cycle, flag mode: one essential H1 born at the last edge", len(r.dgms[1]) == 1 and r.dgms[1][0, 0] == 2.0 and np.isinf(r.dgms[1][0, 1]))
+big = np.random.default_rng(0).normal(size=(9000, 3))
+pr = pipeline.prepare({"kind": "points", "A": big, "n": 9000}, {"maxdim": 2})
+check("auto subsample on a large dense cloud", pr["n"] < 9000 and "cover_radius" in pr, (pr["n"], pr["notes"][-1][:40]))
+
+# ---- 거리
+def brute(a, b):
+    n, m = len(a), len(b)
+    C = np.zeros((n + m, n + m))
+    C[:n, :m] = np.abs(a[:, None, :] - b[None, :, :]).max(2)
+    C[:n, m:] = ((a[:, 1] - a[:, 0]) / 2)[:, None]
+    C[n:, :m] = ((b[:, 1] - b[:, 0]) / 2)[None, :]
+    for x in np.unique(C):
+        rr, cc = linear_sum_assignment((C > x).astype(float))
+        if (C[rr, cc] > x).sum() == 0:
+            return x
+
+
+rng = np.random.default_rng(1)
+bad = 0
+for t in range(400):
+    a = np.sort(rng.random((rng.integers(1, 9), 2)), axis=1)
+    b = np.sort(a + rng.normal(0, .02, a.shape), axis=1) if t % 3 == 0 else np.sort(rng.random((rng.integers(1, 9), 2)), axis=1)
+    bad += abs(bottleneck(a, b) - brute(a, b)) > 1e-12
+check("bottleneck = brute force on 400 random pairs", bad == 0, bad)
+a = np.array([[0, 1.0], [0.2, 0.6]])
+check("wasserstein to the empty diagram", abs(wasserstein(a, np.zeros((0, 2)), 2) - np.sqrt(0.5 ** 2 + 0.2 ** 2)) < 1e-12)
+check("distances are 0 on equal diagrams, inf on different essential counts",
+      bottleneck(rt.dgms[1], rt.dgms[1]) == 0 and wasserstein(rt.dgms[2], rt.dgms[2]) == 0 and np.isinf(bottleneck(np.array([[0, np.inf]]), np.zeros((0, 2)))))
+big1 = np.sort(rng.random((5000, 2)), axis=1)
+big2 = np.sort(big1 + rng.normal(0, .001, big1.shape), axis=1)
+t0 = time.time()
+v, err = bottleneck(big1, big2, return_error=True)
+check("bottleneck on 5000-point diagrams", v < 0.01 + err and time.time() - t0 < 60, (v, err, round(time.time() - t0, 1)))
+
+# ---- 특징
+g = np.linspace(0, rt.threshold, 80)
+bc = features.betti_curve(rt.dgms[1], g)
+check("betti curve counts bars", all(bc[i] == sum(1 for x, y in rt.dgms[1] if x <= g[i] < y) for i in range(0, 80, 7)))
+L = features.landscape(rt.dgms[1], g, 3)
+check("landscape layers are ordered", (L[0] >= L[1]).all() and (L[1] >= L[2]).all() and abs(L[0].max() - pers(rt.dgms[1])[0] / 2) < rt.threshold / 79)
+vec, names = features.feature_vector(rt.dgms, g, res=10, k=3)
+check("feature vector", len(vec) == len(names) == 3 * (6 + 80 + 3 * 80 + 100) and np.isfinite(vec).all())
+
+# ---- 대표 사이클: 모든 H1 막대에서 찾아지고(= 자체 축약의 쌍이 엔진의 다이어그램과 같다), 닫힌 사슬이며, birth 이전의 변만 쓴다
+for nm in ("circle", "two_circles", "torus", "lorenz", "ring_graph"):
+    _, raw, prm = samples.make(nm)
+    res = pipeline.run_ph(pipeline.prepare(raw, prm))
+    Eg = cycles.trimmed_edges(res)
+    n, u, v, w = cycles.edge_list(res)
+    W = {(int(x), int(y)): z for x, y, z in zip(u, v, w)}
+    ok, loops = True, 0
+    for i in range(len(res.dgms[1])):
+        c = cycles.h1_cycle(res, i, edges=Eg)
+        ed = np.array(c["edges"])
+        if c["kind"] is None or not len(ed):
+            ok = False
+            break
+        vals = [W[(min(x, y), max(x, y))] for x, y in ed]
+        ok &= bool((np.bincount(ed.ravel()) % 2 == 0).all()) and max(vals) == c["birth"]
+        loops += c["kind"] == "loop"
+    check(f"cycles: {nm} ({len(res.dgms[1])} bars, {loops} as closed paths)", ok)
+# 원뿔로 독립 확인: 사이클에 원뿔을 씌우면 그 막대가 사라진다
+import hetph  # noqa: E402
+_, raw, prm = samples.make("two_circles")
+res = pipeline.run_ph(pipeline.prepare(raw, prm))
+n, u, v, w = cycles.edge_list(res)
+okc = True
+for i in range(2):
+    c = cycles.h1_cycle(res, i)
+    vs = np.array(sorted(set(np.array(c["edges"]).ravel())), dtype=np.int32)
+    d2 = hetph.flag_persistence(n + 1, np.r_[u, vs], np.r_[v, np.full(len(vs), n, np.int32)], np.r_[w, np.full(len(vs), c["birth"])], maxdim=1, trim=False)[1]
+    okc &= not any(np.allclose(x, res.dgms[1][i]) for x in d2) and len(d2) == len(res.dgms[1]) - 1
+check("cycles: coning off the cycle removes exactly its bar", okc)
+
+# ---- 유의성
+_, raw, prm = samples.make("circle")
+prep = pipeline.prepare(raw, prm)
+res = pipeline.run_ph(prep)
+band = significance.bootstrap_band(prep, res, B=15)
+check("bootstrap: the circle's H1 bar is the only significant one", int(band["significant"][1].sum()) == 1 and bool(band["significant"][1][0]))
+
+# ---- 파일 읽기
+raw = tio.load_any(b"x,y\n1,2\n3,4\n5,6\n", "a.csv")
+check("csv with header", raw["kind"] == "points" and raw["A"].shape == (3, 2) and raw["cols"] == ["x", "y"])
+raw = tio.load_any(b"0 1 2\n1 0 1\n2 1 0\n", "d.txt")
+check("square symmetric -> distance", raw["kind"] == "distance")
+raw = tio.load_any(b"1\n2\n3\n4\n", "s.txt")
+check("one column -> time series", raw["kind"] == "timeseries")
+raw = tio.load_any(b"source,target,weight\na,b,1.5\nb,c,2\nc,a,0.5\na,b,1.0\n", "edges.csv")
+check("edge list with labels and duplicates", raw["kind"] == "graph" and raw["n"] == 3 and len(raw["u"]) == 3 and raw["w"].min() == 0.5 and 1.0 in raw["w"])
+try:
+    tio.load_any(b"a,b\nfoo,bar\n", "bad.csv")
+    check("non-numeric file is refused", False)
+except ValueError:
+    check("non-numeric file is refused", True)
+
+# ---- 웹 API
+import subprocess  # noqa: E402
+port = 8791
+env = dict(os.environ, PYTHONPATH=ROOT)
+srv = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "hettda", "serve", "--no-browser", "--port", str(port)], cwd=ROOT, env=env, stdout=subprocess.PIPE)
+line = srv.stdout.readline().decode()
+base = line.split()[1].rstrip("/")
+
+
+def call(path, data=None, raw=False):
+    req = urllib.request.Request(base + path, data=data if raw or data is None else json.dumps(data).encode(),
+                                 headers={} if raw or data is None else {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as f:
+        body = f.read()
+    return body if path.startswith("/api/export") or not path.startswith("/api") else json.loads(body)
+
+
+def wait(i, key="status"):
+    for _ in range(600):
+        d = call(f"/api/dataset?id={i}")
+        if d[key] != "running":
+            return d
+        time.sleep(0.1)
+    return d
+
+
+try:
+    check("api: page and static files", b"HET TDA" in call("/") and b"use strict" in call("/static/app.js"))
+    with open(os.path.join(ROOT, "examples", "torus.csv"), "rb") as f:
+        m = call("/api/upload?name=torus.csv", f.read(), raw=True)
+    check("api: upload", m["kind"] == "points" and m["n"] == 1500)
+    call("/api/run", {"id": m["id"], "params": {"maxdim": 2}})
+    d = wait(m["id"])
+    check("api: run", d["status"] == "done" and len(d["result"]["dgms"]) == 3 and d["result"]["view"]["dims"] == 3, d.get("error"))
+    c = call(f"/api/cycle?id={m['id']}&bar=0")
+    check("api: cycle", c["kind"] in ("loop", "chain") and len(c["edges"]) > 10)
+    v = call(f"/api/vector?id={m['id']}&dim=1&res=12")
+    check("api: vector", len(v["image"]) == 12 and len(v["landscape"]) == 5)
+    check("api: exports", all(len(call(f"/api/export?id={m['id']}&what={w_}")) > 100 for w_ in ("diagram", "features", "betti", "json")))
+    dc = call(f"/api/export?id={m['id']}&what=diagram").decode().splitlines()
+    check("api: diagram csv is plain numbers", dc[0].startswith("dim,birth,death") and all(float(x) >= 0 for x in dc[1].split(",")) and "np." not in "".join(dc[:50]))
+    call("/api/significance", {"id": m["id"], "B": 5})
+    d = wait(m["id"], "sig_status")
+    check("api: significance", d["sig_status"] == "done" and len(d["result"]["sig"]["c"]) == 3, d.get("sig_error"))
+    s2 = call("/api/sample", {"name": "circle"})
+    call("/api/run", {"id": s2["id"], "params": {"maxdim": 2}})
+    wait(s2["id"])
+    cm = call("/api/compare", {"ids": [m["id"], s2["id"]], "metric": "bottleneck"})
+    check("api: compare", len(cm["dims"]) == 3 and cm["dims"][1]["matrix"][0][1] > 0.1)
+    # 취소: 오래 걸리는 계산을 시작하고 끊는다
+    big = np.random.default_rng(0).normal(size=(2500, 8))
+    import io as _io  # noqa: E402
+    bio = _io.BytesIO()
+    np.save(bio, big)
+    m3 = call("/api/upload?name=big.npy", bio.getvalue(), raw=True)
+    call("/api/run", {"id": m3["id"], "params": {"maxdim": 3, "subsample": "none"}})
+    time.sleep(1.0)
+    call("/api/cancel", {"id": m3["id"]})
+    d = wait(m3["id"])
+    check("api: cancel", d["status"] == "new" and d["error"] is None, (d["status"], d["error"]))
+    try:
+        call("/api/run", {"id": m3["id"], "params": {"maxdim": 1, "threshold": -1}})
+        check("api: bad parameter is refused", False)
+    except urllib.error.HTTPError as e:
+        check("api: bad parameter is refused", e.code == 400 and "0보다" in json.loads(e.read())["error"])
+    req = urllib.request.Request(base + "/api/state", headers={"Origin": "http://evil.example"})
+    try:
+        urllib.request.urlopen(req)
+        check("api: other origins are refused", False)
+    except urllib.error.HTTPError as e:
+        check("api: other origins are refused", e.code == 403)
+finally:
+    srv.terminate()
+
+print("\n" + ("ALL OK" if not fails else f"{len(fails)} FAILED: {fails}"))
+sys.exit(1 if fails else 0)

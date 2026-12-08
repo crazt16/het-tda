@@ -1,0 +1,693 @@
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const KIND = { points: "점구름", distance: "거리행렬", timeseries: "시계열", graph: "그래프" };
+const DIMVAR = ["--h0", "--h1", "--h2", "--h3"];
+const MAXBARS = 150;
+
+const S = { list: [], cur: null, data: {}, view: "diagram", hidden: new Set(), sel: null, cycle: null, tab: "explore",
+            rot: { yaw: 0.6, pitch: 0.35 }, hover: null };
+
+// ---------- helpers
+async function api(path, opt) {
+  const r = await fetch(path, opt);
+  let j = null;
+  try { j = await r.json(); } catch (e) { /* not json */ }
+  if (!r.ok) throw new Error((j && j.error) || `요청이 실패했습니다 (${r.status}).`);
+  return j;
+}
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const dimColor = (k) => css(DIMVAR[Math.min(k, 3)]);
+function fmt(x) {
+  if (x === null || x === undefined || !isFinite(x)) return "∞";
+  const a = Math.abs(x);
+  if (a === 0) return "0";
+  if (a >= 1e5 || a < 1e-3) return x.toExponential(2);
+  return x.toPrecision(4).replace(/\.?0+$/, "");
+}
+const num = (x) => Number(x).toLocaleString("ko-KR");
+function rgba(hex, a) {
+  const h = hex.replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+function mix(h1, h2, t) {
+  const p = (h) => { const n = parseInt(h.replace("#", ""), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+  const a = p(h1), b = p(h2);
+  return `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * t)).join(",")})`;
+}
+function ticks(lo, hi, n = 5) {
+  if (!(hi > lo)) return [lo];
+  const raw = (hi - lo) / n, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw);
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  return out;
+}
+function setup(cv) {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = +cv.getAttribute("height");
+  cv.style.height = h + "px";
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const c = cv.getContext("2d");
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+  c.font = "12px " + getComputedStyle(document.body).fontFamily;
+  return { c, w, h };
+}
+function glyph(c, k, x, y, r) {
+  c.beginPath();
+  if (k === 0) c.arc(x, y, r, 0, 6.2832);
+  else if (k === 1) { c.moveTo(x, y - r * 1.15); c.lineTo(x + r * 1.1, y + r * 0.85); c.lineTo(x - r * 1.1, y + r * 0.85); c.closePath(); }
+  else if (k === 2) c.rect(x - r * 0.9, y - r * 0.9, r * 1.8, r * 1.8);
+  else { c.moveTo(x, y - r * 1.25); c.lineTo(x + r * 1.1, y); c.lineTo(x, y + r * 1.25); c.lineTo(x - r * 1.1, y); c.closePath(); }
+}
+function glyphSvg(k) {
+  const col = `var(${DIMVAR[Math.min(k, 3)]})`;
+  const sh = [`<circle cx="6" cy="6" r="4.5" fill="${col}"/>`, `<path d="M6 1 L11 10.5 H1z" fill="${col}"/>`,
+              `<rect x="1.5" y="1.5" width="9" height="9" fill="${col}"/>`, `<path d="M6 .5 L11 6 L6 11.5 L1 6z" fill="${col}"/>`][Math.min(k, 3)];
+  return `<svg class="glyph" viewBox="0 0 12 12" aria-hidden="true">${sh}</svg>`;
+}
+const tip = $("#tip");
+function showTip(ev, text) { tip.textContent = text; tip.hidden = false; const x = Math.min(ev.clientX + 14, innerWidth - 270), y = ev.clientY + 14; tip.style.left = x + "px"; tip.style.top = y + "px"; }
+function hideTip() { tip.hidden = true; }
+const cur = () => S.list.find((d) => d.id === S.cur);
+const res = () => (S.data[S.cur] || {}).result;
+
+// ---------- state / list
+async function refresh() {
+  const st = await api("/api/state");
+  S.list = st.datasets;
+  if (!$("#sample").dataset.filled) {
+    for (const s of st.samples) $("#sample").insertAdjacentHTML("beforeend", `<option value="${s.key}">${s.label}</option>`);
+    $("#sample").dataset.filled = 1;
+  }
+  if (S.cur && !cur()) S.cur = null;
+  renderList();
+  const d = cur();
+  if (d) {
+    const have = S.data[d.id];
+    if (!have || have.rev !== d.rev) await loadCurrent();
+    else { Object.assign(have, { status: d.status, error: d.error, sig_status: d.sig_status, sig_error: d.sig_error, elapsed: d.elapsed, progress: d.progress }); renderRun(); renderSig(); }
+  }
+  renderShell();
+}
+function renderList() {
+  const ul = $("#dsList");
+  ul.innerHTML = "";
+  $("#dsEmpty").hidden = S.list.length > 0;
+  for (const d of S.list) {
+    const li = document.createElement("li"), b = document.createElement("button");
+    b.setAttribute("aria-current", d.id === S.cur);
+    const st = d.status === "running" ? "계산 중…" : d.status === "error" ? "오류" : d.status === "done" ? "완료" : "";
+    b.innerHTML = `<span class="nm"></span><span class="st">${st}</span><span class="sub">${KIND[d.kind]} · ${d.kind === "graph" ? `꼭짓점 ${num(d.n)}, 변 ${num(d.edges)}` : d.kind === "timeseries" ? `길이 ${num(d.n)}` : `${num(d.n)}점` + (d.shape && d.kind === "points" ? `, ${d.shape[1]}차원` : "")}</span>`;
+    $(".nm", b).textContent = d.name;
+    b.onclick = () => select(d.id);
+    li.append(b); ul.append(li);
+  }
+}
+function renderShell() {
+  const d = cur();
+  $("#welcome").hidden = !!d;
+  $("#work").hidden = !d;
+}
+async function select(id) {
+  if (S.cur === id) return;
+  S.cur = id; S.sel = null; S.cycle = null; S.hidden = new Set();
+  const d = cur();
+  $("#dsName").value = d.name;
+  fillParams(d);
+  renderList(); renderShell();
+  await loadCurrent();
+}
+async function loadCurrent() {
+  const d = cur();
+  if (!d) return;
+  const have = S.data[d.id];
+  const j = await api(`/api/dataset?id=${d.id}` + (have && have.result ? `&rev=${have.rev}` : ""));
+  if (j.result || !have) { S.data[d.id] = j; if (have && have.result && j.result && have.result.res_rev !== j.result.res_rev) { S.sel = null; S.cycle = null; } }
+  else Object.assign(have, j);
+  renderAll();
+}
+
+// ---------- params
+function fillParams(d) {
+  const p = d.params, f = $("#params");
+  for (const el of $$("[name]", f)) {
+    const v = p[el.name];
+    el.value = v === null || v === undefined ? "" : v;
+  }
+  if (!f.graph_mode.value) f.graph_mode.value = "shortest";
+  $("#thrMode").value = p.threshold != null ? "value" : p.threshold_quantile != null ? "quantile" : "auto";
+  $("#thrVal").value = p.threshold != null ? p.threshold : p.threshold_quantile != null ? p.threshold_quantile : "";
+  syncParams();
+  $("#dsMeta").textContent = KIND[d.kind] + " · " + (d.kind === "graph" ? `꼭짓점 ${num(d.n)}개, 변 ${num(d.edges)}개${d.weighted ? " (가중치 있음)" : ""}`
+    : d.kind === "timeseries" ? `길이 ${num(d.n)}` + (d.shape[1] > 1 ? `, 채널 ${d.shape[1]}개` : "")
+    : d.kind === "distance" ? `${num(d.n)} × ${num(d.n)}` : `점 ${num(d.n)}개, ${d.shape[1]}차원 (${d.cols.slice(0, 6).join(", ")}${d.cols.length > 6 ? ", …" : ""})`);
+}
+function syncParams() {
+  const d = cur(), f = $("#params");
+  if (!d) return;
+  const flag = d.kind === "graph" && f.graph_mode.value === "flag";
+  for (const el of $$("[data-for]", f)) {
+    const want = el.dataset.for.split(" ");
+    el.hidden = !(want.includes(d.kind) || (want.includes("graph-shortest") && d.kind === "graph" && !flag));
+  }
+  const m = $("#thrMode").value;
+  $("#thrValWrap").hidden = m === "auto";
+  $("#thrValLabel").textContent = m === "quantile" ? "분위수 (0–1)" : "값";
+  const sub = f.subsample.value;
+  $("#subSizeWrap").hidden = !(sub === "maxmin" || sub === "random") || flag;
+}
+function readParams() {
+  const f = $("#params"), p = {};
+  for (const el of $$("[name]", f)) p[el.name] = el.value === "" ? null : el.value;
+  const m = $("#thrMode").value, v = $("#thrVal").value;
+  p.threshold = m === "value" && v !== "" ? +v : null;
+  p.threshold_quantile = m === "quantile" && v !== "" ? +v : null;
+  if (cur().kind !== "graph") p.graph_mode = null;
+  return p;
+}
+
+// ---------- render
+function renderAll() {
+  renderRun();
+  const r = res();
+  $("#results").hidden = !r;
+  const notes = $("#notes");
+  notes.innerHTML = "";
+  if (!r) return;
+  for (const n of r.notes) { const li = document.createElement("li"); li.textContent = n; notes.append(li); }
+  renderTiles(); renderLegend(); fillDimSelects(); drawMain(); drawData(); drawBetti(); renderTable(); renderSig();
+  if (S.tab === "vector") loadVector();
+  if (S.tab === "compare") renderCmpPick();
+  for (const a of $$("[data-export]")) a.href = `/api/export?id=${S.cur}&what=${a.dataset.export}&res=${$("#vecRes").value}`;
+}
+function renderRun() {
+  const d = S.data[S.cur] || cur();
+  if (!d) return;
+  const running = d.status === "running";
+  $("#run").disabled = running || d.sig_status === "running";
+  $("#cancel").hidden = !running;
+  const r = d.result;
+  $("#runState").textContent = running ? `계산 중… ${Math.round(d.elapsed || 0)}초`
+    : r ? `점 ${num(r.n)}개 · 변 ${num(r.info.edges ?? 0)}개${r.info.trimmed ? ` → 다듬은 뒤 ${num(r.info.kept)}개` : ""} · 스케일 상한 ${fmt(r.threshold)} · ${fmt(r.info.t_total)}초` : "";
+  $("#runErr").hidden = !d.error;
+  $("#runErr").textContent = d.error || "";
+}
+function renderTiles() {
+  const r = res(), el = $("#tiles");
+  el.innerHTML = "";
+  const what = ["연결 성분", "고리", "빈 공간", "3차원 구멍"];
+  r.dgms.forEach((g, k) => {
+    const s = r.summary[k], sg = r.sig ? r.sig.significant[k].reduce((a, b) => a + b, 0) : null;
+    el.insertAdjacentHTML("beforeend", `<div class="tile"><div class="k">${glyphSvg(k)}H${k} · ${what[k] || ""}</div>
+      <div class="v">${sg !== null ? num(sg) : num(s.bars)}</div>
+      <div class="s">${sg !== null ? `유의한 막대 (전체 ${num(s.bars)}개)` : "막대"} · 가장 긴 유한 막대 ${fmt(s.max_persistence)}${s.essential ? ` · 죽지 않는 막대 ${s.essential}` : ""}</div></div>`);
+  });
+}
+function renderLegend() {
+  const r = res(), el = $("#legend");
+  el.innerHTML = "";
+  r.dgms.forEach((g, k) => {
+    const b = document.createElement("button");
+    b.setAttribute("aria-pressed", !S.hidden.has(k));
+    b.title = "눌러서 숨기기/보이기";
+    b.innerHTML = `${glyphSvg(k)}H${k}`;
+    b.onclick = () => { S.hidden.has(k) ? S.hidden.delete(k) : S.hidden.add(k); renderLegend(); drawMain(); drawBetti(); };
+    el.append(b);
+  });
+}
+function fillDimSelects() {
+  const r = res();
+  for (const id of ["tblDim", "vecDim"]) {
+    const s = $("#" + id), old = s.value;
+    s.innerHTML = r.dgms.map((_, k) => `<option value="${k}">H${k}</option>`).join("");
+    s.value = old !== "" && +old < r.dgms.length ? old : String(Math.min(1, r.dgms.length - 1));
+  }
+}
+
+// ---------- main plot (diagram / barcode)
+let mainHit = [];
+function drawMain() {
+  const r = res();
+  if (!r) return;
+  S.view === "diagram" ? drawDiagram(r) : drawBarcode(r);
+}
+function axisMax(r) {
+  let m = 0;
+  r.dgms.forEach((g) => g.forEach(([b, d]) => { m = Math.max(m, b, d === null ? 0 : d); }));
+  const ess = r.dgms.some((g, k) => !S.hidden.has(k) && g.some((x) => x[1] === null));
+  return Math.max(ess ? r.cap : 0, m) || 1;
+}
+function drawDiagram(r) {
+  const { c, w, h } = setup($("#cvMain"));
+  const L = 52, R = 14, T = 26, B = 36, mx = axisMax(r) * 1.03;
+  const X = (v) => L + (v / mx) * (w - L - R), Y = (v) => h - B - (v / mx) * (h - T - B), yInf = T - 12;
+  const ink2 = css("--ink2"), rule = css("--rule");
+  c.strokeStyle = rule; c.fillStyle = ink2; c.lineWidth = 1;
+  for (const t of ticks(0, mx)) {
+    c.beginPath(); c.moveTo(X(t), T); c.lineTo(X(t), h - B); c.moveTo(L, Y(t)); c.lineTo(w - R, Y(t)); c.stroke();
+    c.textAlign = "center"; c.fillText(fmt(t), X(t), h - B + 16);
+    c.textAlign = "right"; c.fillText(fmt(t), L - 7, Y(t) + 4);
+  }
+  c.textAlign = "right"; c.fillText("∞", L - 7, yInf + 4);
+  c.setLineDash([2, 3]); c.beginPath(); c.moveTo(L, yInf); c.lineTo(w - R, yInf); c.stroke(); c.setLineDash([]);
+  c.textAlign = "center"; c.fillText("birth (태어나는 스케일)", (L + w - R) / 2, h - 6);
+  c.save(); c.translate(13, (T + h - B) / 2); c.rotate(-Math.PI / 2); c.fillText("death (사라지는 스케일)", 0, 0); c.restore();
+  c.save(); c.beginPath(); c.rect(L, T, w - L - R, h - T - B); c.clip();
+  if (r.sig) r.dgms.forEach((g, k) => {
+    if (S.hidden.has(k) || !(r.sig.c[k] > 0)) return;
+    const cc = 2 * r.sig.c[k], col = dimColor(k);
+    c.fillStyle = rgba(col, 0.09);
+    c.beginPath(); c.moveTo(X(0), Y(0)); c.lineTo(X(mx), Y(mx)); c.lineTo(X(mx), Y(mx + cc)); c.lineTo(X(0), Y(cc)); c.closePath(); c.fill();
+    c.strokeStyle = rgba(col, 0.8); c.setLineDash([5, 4]); c.beginPath(); c.moveTo(X(0), Y(cc)); c.lineTo(X(mx), Y(mx + cc)); c.stroke(); c.setLineDash([]);
+  });
+  c.strokeStyle = ink2; c.beginPath(); c.moveTo(X(0), Y(0)); c.lineTo(X(mx), Y(mx)); c.stroke();
+  c.restore();
+  mainHit = [];
+  const surf = css("--surface");
+  r.dgms.forEach((g, k) => {
+    if (S.hidden.has(k)) return;
+    const col = dimColor(k), rad = g.length > 1500 ? 3 : g.length > 300 ? 4 : 5;
+    for (let i = g.length - 1; i >= 0; i--) {
+      const [b, d] = g[i], x = X(b), y = d === null ? yInf : Y(d);
+      const sig = !r.sig || r.sig.significant[k][i];
+      c.fillStyle = rgba(col, sig ? 0.85 : 0.3);
+      glyph(c, k, x, y, rad); c.fill();
+      if (g.length <= 300) { c.strokeStyle = surf; c.lineWidth = 1; c.stroke(); }
+      mainHit.push({ k, i, x, y });
+    }
+  });
+  markSel(c, mainHit);
+  $("#mainCap").textContent = "대각선에서 멀수록 오래 사는 특징입니다." + (r.sig ? " 점선 아래의 흐린 점은 표본 잡음과 구분되지 않습니다." : "") + " H1 점을 누르면 그 고리를 데이터 위에 그립니다.";
+}
+function markSel(c, hits) {
+  for (const s of [S.hover, S.sel]) {
+    if (!s) continue;
+    const p = hits.find((q) => q.k === s.k && q.i === s.i);
+    if (!p) continue;
+    c.strokeStyle = css("--ink"); c.lineWidth = s === S.sel ? 2 : 1;
+    if (p.x2 !== undefined) c.strokeRect(p.x - 2, p.y - 4, p.x2 - p.x + 4, 8);
+    else { c.beginPath(); c.arc(p.x, p.y, 9, 0, 6.2832); c.stroke(); }
+  }
+}
+function drawBarcode(r) {
+  const { c, w, h } = setup($("#cvMain"));
+  const L = 52, R = 18, T = 12, B = 36, mx = axisMax(r);
+  const X = (v) => L + (v / mx) * (w - L - R);
+  const ink2 = css("--ink2"), rule = css("--rule");
+  const groups = [];
+  const gap = 14, nvis = r.dgms.filter((g, k) => !S.hidden.has(k) && g.length).length;
+  const per = Math.max(10, Math.min(MAXBARS, Math.floor((h - T - B - gap * (nvis - 1)) / 2.2 / Math.max(nvis, 1))));
+  r.dgms.forEach((g, k) => { if (!S.hidden.has(k) && g.length) groups.push({ k, n: Math.min(g.length, per) }); });
+  const total = groups.reduce((a, g) => a + g.n, 0);
+  const rowH = Math.max(1.6, Math.min(12, (h - T - B - gap * (groups.length - 1)) / Math.max(total, 1)));
+  c.strokeStyle = rule; c.fillStyle = ink2; c.lineWidth = 1;
+  for (const t of ticks(0, mx)) { c.beginPath(); c.moveTo(X(t), T); c.lineTo(X(t), h - B); c.stroke(); c.textAlign = "center"; c.fillText(fmt(t), X(t), h - B + 16); }
+  c.fillText("스케일", (L + w - R) / 2, h - 6);
+  mainHit = [];
+  let y = T;
+  let cut = false;
+  for (const { k, n } of groups) {
+    const g = r.dgms[k], col = dimColor(k), th = Math.max(1.2, Math.min(rowH - 1, 6));
+    if (g.length > n) cut = true;
+    c.fillStyle = ink2; c.textAlign = "right"; c.fillText("H" + k, L - 10, y + Math.min(n * rowH, 14));
+    for (let i = 0; i < n; i++) {
+      const [b, d] = g[i], x1 = X(b), x2 = d === null ? w - R + 8 : Math.max(X(d), x1 + 1.5), yy = y + i * rowH + rowH / 2;
+      const sig = !r.sig || r.sig.significant[k][i];
+      c.fillStyle = rgba(col, sig ? 0.95 : 0.35);
+      c.fillRect(x1, yy - th / 2, x2 - x1, th);
+      if (d === null) { c.beginPath(); c.moveTo(x2, yy - th / 2 - 2); c.lineTo(x2 + 6, yy); c.lineTo(x2, yy + th / 2 + 2); c.fill(); }
+      mainHit.push({ k, i, x: x1, x2, y: yy });
+    }
+    y += n * rowH + gap;
+  }
+  markSel(c, mainHit);
+  $("#mainCap").textContent = (cut ? `차수마다 긴 막대 ${per}개까지만 그립니다 (전체는 막대 표와 CSV에). ` : "") + (r.sig ? "흐린 막대는 표본 잡음과 구분되지 않습니다. " : "") + "H1 막대를 누르면 그 고리를 데이터 위에 그립니다.";
+}
+function hitMain(ev) {
+  const cv = $("#cvMain"), b = cv.getBoundingClientRect(), x = ev.clientX - b.left, y = ev.clientY - b.top;
+  let best = null, bd = 1e9;
+  for (const p of mainHit) {
+    let d;
+    if (p.x2 !== undefined) d = (x >= p.x - 3 && x <= p.x2 + 3) ? Math.abs(y - p.y) : 1e9;
+    else d = Math.hypot(x - p.x, y - p.y);
+    if (d < bd) { bd = d; best = p; }
+  }
+  return bd <= (best && best.x2 !== undefined ? 7 : 12) ? best : null;
+}
+function barText(k, i) {
+  const r = res(), [b, d] = r.dgms[k][i];
+  let t = `H${k}  #${i + 1}\nbirth ${fmt(b)}\ndeath ${fmt(d)}\npersistence ${d === null ? "∞" : fmt(d - b)}`;
+  if (r.sig) t += r.sig.significant[k][i] ? "\n유의" : "\n잡음과 구분 안 됨";
+  return t;
+}
+$("#cvMain").addEventListener("mousemove", (ev) => {
+  const p = hitMain(ev), old = S.hover;
+  S.hover = p ? { k: p.k, i: p.i } : null;
+  $("#cvMain").style.cursor = p ? "pointer" : "default";
+  if ((old && old.k) !== (S.hover && S.hover.k) || (old && old.i) !== (S.hover && S.hover.i)) drawMain();
+  p ? showTip(ev, barText(p.k, p.i)) : hideTip();
+});
+$("#cvMain").addEventListener("mouseleave", () => { S.hover = null; hideTip(); drawMain(); });
+$("#cvMain").addEventListener("click", (ev) => { const p = hitMain(ev); if (p) pick(p.k, p.i); });
+
+async function pick(k, i) {
+  S.sel = { k, i }; S.cycle = null;
+  drawMain(); renderTable(); drawData();
+  const cap = $("#dataCap"), r = res(), [b, d] = r.dgms[k][i];
+  const head = `H${k} #${i + 1} (birth ${fmt(b)}, death ${fmt(d)})`;
+  if (k !== 1) { cap.textContent = `${head}: 대표 사이클은 H1 막대에서만 그립니다.`; return; }
+  cap.textContent = `${head}: 대표 사이클을 구하는 중…`;
+  try {
+    const id = S.cur, cy = await api(`/api/cycle?id=${id}&bar=${i}`);
+    if (S.cur !== id || !S.sel || S.sel.k !== k || S.sel.i !== i) return;
+    S.cycle = cy;
+    cap.textContent = cy.kind ? `${head}: 변 ${cy.edges.length}개, 길이 ${fmt(cy.length)}의 ${cy.kind === "loop" ? "닫힌 길" : "사이클"}. ${cy.note}` : `${head}: ${cy.note}`;
+  } catch (e) { cap.textContent = `${head}: ${e.message}`; }
+  drawData();
+}
+
+// ---------- data view
+function project(r) {
+  const P = r.view.xyz, d = r.view.dims;
+  const cy = Math.cos(S.rot.yaw), sy = Math.sin(S.rot.yaw), cp = Math.cos(S.rot.pitch), sp = Math.sin(S.rot.pitch);
+  if (!r.view._c) {
+    const c0 = [0, 0, 0]; let rad = 0;
+    for (const p of P) for (let j = 0; j < d; j++) c0[j] += p[j] / P.length;
+    for (const p of P) { let s = 0; for (let j = 0; j < d; j++) s += (p[j] - c0[j]) ** 2; rad = Math.max(rad, Math.sqrt(s)); }
+    r.view._c = c0; r.view._r = rad || 1;
+  }
+  const c0 = r.view._c;
+  return P.map((p) => {
+    const x = p[0] - c0[0], y = p[1] - c0[1], z = d > 2 ? p[2] - c0[2] : 0;
+    if (d < 3) return [x, y, 0];
+    const x1 = cy * x + sy * z, z1 = -sy * x + cy * z;
+    return [x1, cp * y - sp * z1, sp * y + cp * z1];
+  });
+}
+function drawData() {
+  const r = res();
+  if (!r) return;
+  const cv = $("#cvData"), { c, w, h } = setup(cv);
+  const ink2 = css("--ink2");
+  $("#viewHint").textContent = r.view.dims === 3 ? "끌어서 돌리기" : "";
+  if (!r.view.xyz) {
+    c.fillStyle = ink2; c.textAlign = "center";
+    c.fillText("이 데이터는 좌표가 없고 펼쳐 그리기에는 너무 큽니다 (3000점 초과).", w / 2, h / 2);
+    drawSeries(r); return;
+  }
+  const Q = project(r), sc = (Math.min(w, h) / 2 - 16) / r.view._r;
+  const X = (q) => w / 2 + q[0] * sc, Y = (q) => h / 2 - q[1] * sc;
+  const n = Q.length, ps = n > 8000 ? 1.5 : n > 1500 ? 2.2 : 3;
+  if (r.graph_edges) {
+    c.strokeStyle = css("--rule"); c.lineWidth = 1; c.beginPath();
+    for (const [a, b] of r.graph_edges) { c.moveTo(X(Q[a]), Y(Q[a])); c.lineTo(X(Q[b]), Y(Q[b])); }
+    c.stroke();
+  }
+  c.fillStyle = rgba(css("--ink"), n > 3000 ? 0.35 : 0.5);
+  for (const q of Q) c.fillRect(X(q) - ps / 2, Y(q) - ps / 2, ps, ps);
+  if (S.cycle && S.cycle.edges.length) {
+    const col = dimColor(1);
+    c.strokeStyle = css("--surface"); c.lineWidth = 5; c.lineJoin = "round"; c.lineCap = "round";
+    const path = () => { c.beginPath(); for (const [a, b] of S.cycle.edges) { c.moveTo(X(Q[a]), Y(Q[a])); c.lineTo(X(Q[b]), Y(Q[b])); } c.stroke(); };
+    path(); c.strokeStyle = col; c.lineWidth = 2.5; path();
+    c.fillStyle = col;
+    const vs = new Set(S.cycle.edges.flat());
+    for (const v of vs) { c.beginPath(); c.arc(X(Q[v]), Y(Q[v]), 3, 0, 6.2832); c.fill(); }
+  }
+  if (r.view.note) { c.fillStyle = ink2; c.textAlign = "left"; c.fillText(r.view.note, 8, h - 8); }
+  drawSeries(r);
+}
+function drawSeries(r) {
+  const cv = $("#cvSeries");
+  cv.hidden = !r.series;
+  if (!r.series) return;
+  const { c, w, h } = setup(cv), s = r.series, n = s.length;
+  let lo = Infinity, hi = -Infinity;
+  for (const v of s) if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  const X = (i) => 4 + (i / (n - 1)) * (w - 8), Y = (v) => h - 6 - ((v - lo) / (hi - lo || 1)) * (h - 12);
+  c.strokeStyle = rgba(css("--ink"), 0.7); c.lineWidth = 1; c.beginPath();
+  s.forEach((v, i) => { if (v !== null) i ? c.lineTo(X(i), Y(v)) : c.moveTo(X(i), Y(v)); });
+  c.stroke();
+  if (S.cycle && S.cycle.edges.length && r.index) {
+    c.fillStyle = dimColor(1);
+    const step = r.series_step || 1;
+    for (const v of new Set(S.cycle.edges.flat())) {
+      const i = Math.min(n - 1, Math.round(r.index[v] / step));
+      if (s[i] !== null) { c.beginPath(); c.arc(X(i), Y(s[i]), 2.5, 0, 6.2832); c.fill(); }
+    }
+  }
+}
+(function dragRotate() {
+  const cv = $("#cvData");
+  let last = null;
+  cv.addEventListener("pointerdown", (e) => { last = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); cv.style.cursor = "grabbing"; });
+  cv.addEventListener("pointermove", (e) => {
+    if (!last || !res() || res().view.dims !== 3) return;
+    S.rot.yaw += (e.clientX - last[0]) * 0.01; S.rot.pitch = Math.max(-1.55, Math.min(1.55, S.rot.pitch + (e.clientY - last[1]) * 0.01));
+    last = [e.clientX, e.clientY]; drawData();
+  });
+  const up = () => { last = null; cv.style.cursor = "grab"; };
+  cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+})();
+
+// ---------- betti curves (차수마다 한 줄: 세로 눈금이 서로 다름)
+let bettiGeom = null;
+function bettiAt(g, t) { let n = 0; for (const [b, d] of g) if (b <= t && (d === null || t < d)) n++; return n; }
+function drawBetti() {
+  const r = res();
+  if (!r) return;
+  const { c, w, h } = setup($("#cvBetti"));
+  const dims = r.dgms.map((_, k) => k).filter((k) => !S.hidden.has(k));
+  const L = 52, R = 14, T = 8, B = 30, mx = r.cap, N = 240, ink2 = css("--ink2"), rule = css("--rule");
+  const X = (v) => L + (v / mx) * (w - L - R);
+  if (!r._betti) r._betti = r.dgms.map((g) => { const a = new Array(N + 1); for (let i = 0; i <= N; i++) a[i] = bettiAt(g, (mx * i) / N); return a; });
+  const ph = (h - T - B) / Math.max(dims.length, 1);
+  c.strokeStyle = rule; c.fillStyle = ink2; c.lineWidth = 1;
+  for (const t of ticks(0, mx)) { c.beginPath(); c.moveTo(X(t), T); c.lineTo(X(t), h - B); c.stroke(); c.textAlign = "center"; c.fillText(fmt(t), X(t), h - B + 16); }
+  dims.forEach((k, j) => {
+    const a = r._betti[k], top = T + j * ph + 6, bot = T + (j + 1) * ph - 4, m = Math.max(1, ...a);
+    const Y = (v) => bot - (v / m) * (bot - top);
+    c.strokeStyle = rule; c.beginPath(); c.moveTo(L, bot); c.lineTo(w - R, bot); c.stroke();
+    c.fillStyle = ink2; c.textAlign = "right"; c.fillText(num(m), L - 7, top + 8); c.fillText("0", L - 7, bot);
+    c.textAlign = "right"; c.fillText("β" + "₀₁₂₃"[Math.min(k, 3)], w - R - 4, top + 8);
+    c.strokeStyle = dimColor(k); c.lineWidth = 2; c.beginPath();
+    for (let i = 0; i <= N; i++) { const x = X((mx * i) / N), y = Y(a[i]); if (i) { c.lineTo(x, Y(a[i - 1])); c.lineTo(x, y); } else c.moveTo(x, y); }
+    c.stroke(); c.lineWidth = 1;
+  });
+  bettiGeom = { L, R, w, mx, N, dims, T, B, h };
+}
+$("#cvBetti").addEventListener("mousemove", (ev) => {
+  const r = res(), g = bettiGeom;
+  if (!r || !g) return;
+  const b = ev.target.getBoundingClientRect(), x = ev.clientX - b.left;
+  if (x < g.L || x > g.w - g.R) { hideTip(); drawBetti(); return; }
+  const t = ((x - g.L) / (g.w - g.L - g.R)) * g.mx, i = Math.round((t / g.mx) * g.N);
+  drawBetti();
+  const c = ev.target.getContext("2d");
+  c.strokeStyle = css("--ink2"); c.beginPath(); c.moveTo(x, g.T); c.lineTo(x, g.h - g.B); c.stroke();
+  showTip(ev, `스케일 ${fmt(t)}\n` + g.dims.map((k) => `β${k} = ${num(r._betti[k][i])}`).join("\n"));
+});
+$("#cvBetti").addEventListener("mouseleave", () => { hideTip(); drawBetti(); });
+
+// ---------- table
+function renderTable() {
+  const r = res();
+  if (!r) return;
+  const k = +$("#tblDim").value || 0, g = r.dgms[k] || [], tb = $("#bars tbody"), lim = 200;
+  tb.innerHTML = "";
+  g.slice(0, lim).forEach(([b, d], i) => {
+    const tr = document.createElement("tr");
+    tr.setAttribute("aria-selected", !!(S.sel && S.sel.k === k && S.sel.i === i));
+    tr.innerHTML = `<td>${i + 1}</td><td>${fmt(b)}</td><td>${fmt(d)}</td><td>${d === null ? "∞" : fmt(d - b)}</td><td>${r.sig ? (r.sig.significant[k][i] ? "예" : "–") : ""}</td>`;
+    tr.onclick = () => pick(k, i);
+    tb.append(tr);
+  });
+  $("#tblCap").textContent = `H${k} 막대 ${num(g.length)}개` + (g.length > lim ? ` 중 긴 것 ${lim}개. 전체는 다이어그램 CSV로 받을 수 있습니다.` : ". persistence가 긴 순서입니다.");
+}
+
+// ---------- significance
+function renderSig() {
+  const d = S.data[S.cur];
+  if (!d || !d.result) return;
+  const running = d.sig_status === "running", r = d.result;
+  $("#sigRun").disabled = running || d.status === "running";
+  $("#sigCancel").hidden = !running;
+  $("#sigState").textContent = running ? `다시 뽑아 계산하는 중… ${d.progress ? `${d.progress[0]} / ${d.progress[1]}` : ""}` : d.sig_error ? "⚠ " + d.sig_error : "";
+  const out = $("#sigOut");
+  if (!r.sig) { out.innerHTML = ""; return; }
+  out.innerHTML = `<table><thead><tr><th>차수</th><th>기준 길이 2c</th><th>유의한 막대</th><th>전체</th></tr></thead><tbody>` +
+    r.dgms.map((g, k) => `<tr style="cursor:default"><td>H${k}</td><td>${fmt(2 * r.sig.c[k])}</td><td>${num(r.sig.significant[k].reduce((a, b) => a + b, 0))}</td><td>${num(g.length)}</td></tr>`).join("") +
+    `</tbody></table><p class="cap">반복 ${r.sig.B}회, α = ${r.sig.alpha}. persistence가 2c보다 긴 막대를 유의하다고 표시했습니다.</p>`;
+}
+
+// ---------- vectorization
+async function loadVector() {
+  const id = S.cur, k = $("#vecDim").value || 0;
+  try {
+    const v = await api(`/api/vector?id=${id}&dim=${k}&res=${$("#vecRes").value}`);
+    if (S.cur !== id) return;
+    drawImage(v); drawLandscape(v, +k);
+  } catch (e) { /* 결과 없음 */ }
+}
+let imgGeom = null;
+function drawImage(v) {
+  const { c, w, h } = setup($("#cvImg"));
+  const L = 52, R = 14, T = 10, B = 36, n = v.image.length, lo = css("--seq-lo"), hi = css("--seq-hi"), ink2 = css("--ink2");
+  let m = 0;
+  for (const row of v.image) for (const x of row) m = Math.max(m, x);
+  const cw = (w - L - R) / n, ch = (h - T - B) / n;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    c.fillStyle = mix(lo, hi, m ? v.image[y][x] / m : 0);
+    c.fillRect(L + x * cw, h - B - (y + 1) * ch, cw + 0.5, ch + 0.5);
+  }
+  c.fillStyle = ink2; c.textAlign = "center";
+  const [b0, b1] = v.birth_range, [p0, p1] = v.pers_range;
+  c.fillText(fmt(b0), L, h - B + 16); c.fillText(fmt(b1), w - R, h - B + 16); c.fillText("birth", (L + w - R) / 2, h - 6);
+  c.textAlign = "right"; c.fillText(fmt(p0), L - 7, h - B); c.fillText(fmt(p1), L - 7, T + 10);
+  c.save(); c.translate(13, (T + h - B) / 2); c.rotate(-Math.PI / 2); c.textAlign = "center"; c.fillText("persistence", 0, 0); c.restore();
+  imgGeom = { L, R, T, B, w, h, n, v, m };
+  if (!m) { c.textAlign = "center"; c.fillText("이 차수에는 유한한 막대가 없습니다.", (L + w - R) / 2, h / 2); }
+}
+$("#cvImg").addEventListener("mousemove", (ev) => {
+  const g = imgGeom;
+  if (!g) return;
+  const b = ev.target.getBoundingClientRect(), x = Math.floor(((ev.clientX - b.left - g.L) / (g.w - g.L - g.R)) * g.n), y = Math.floor(((g.h - g.B - (ev.clientY - b.top)) / (g.h - g.T - g.B)) * g.n);
+  if (x < 0 || y < 0 || x >= g.n || y >= g.n) return hideTip();
+  const bx = g.v.birth_range[0] + ((g.v.birth_range[1] - g.v.birth_range[0]) * x) / (g.n - 1), py = g.v.pers_range[0] + ((g.v.pers_range[1] - g.v.pers_range[0]) * y) / (g.n - 1);
+  showTip(ev, `birth ${fmt(bx)}\npersistence ${fmt(py)}\n값 ${fmt(g.v.image[y][x])}`);
+});
+$("#cvImg").addEventListener("mouseleave", hideTip);
+function drawLandscape(v, k) {
+  const { c, w, h } = setup($("#cvLand"));
+  const L = 52, R = 14, T = 10, B = 36, g = v.grid, mx = g[g.length - 1], ink2 = css("--ink2"), rule = css("--rule"), col = dimColor(k);
+  let m = 0;
+  for (const row of v.landscape) for (const x of row) m = Math.max(m, x);
+  m = m || 1;
+  const X = (t) => L + (t / mx) * (w - L - R), Y = (y) => h - B - (y / (m * 1.05)) * (h - T - B);
+  c.strokeStyle = rule; c.fillStyle = ink2; c.lineWidth = 1;
+  for (const t of ticks(0, mx)) { c.beginPath(); c.moveTo(X(t), T); c.lineTo(X(t), h - B); c.stroke(); c.textAlign = "center"; c.fillText(fmt(t), X(t), h - B + 16); }
+  for (const t of ticks(0, m, 4)) { c.beginPath(); c.moveTo(L, Y(t)); c.lineTo(w - R, Y(t)); c.stroke(); c.textAlign = "right"; c.fillText(fmt(t), L - 7, Y(t) + 4); }
+  c.textAlign = "center"; c.fillText("스케일", (L + w - R) / 2, h - 6);
+  for (let j = v.landscape.length - 1; j >= 0; j--) {
+    const row = v.landscape[j];
+    c.strokeStyle = rgba(col, [1, 0.7, 0.5, 0.36, 0.26][j] || 0.2); c.lineWidth = 2; c.beginPath();
+    row.forEach((y, i) => (i ? c.lineTo(X(g[i]), Y(y)) : c.moveTo(X(g[i]), Y(y))));
+    c.stroke();
+    if (j < 2) { let bi = 0; row.forEach((y, i) => { if (y > row[bi]) bi = i; }); if (row[bi] > 0) { c.fillStyle = css("--ink"); c.textAlign = "left"; c.fillText("λ" + "₁₂"[j], X(g[bi]) + 6, Y(row[bi]) + 2); } }
+  }
+}
+
+// ---------- compare
+function renderCmpPick() {
+  const el = $("#cmpPick"), keep = new Set($$("input:checked", el).map((x) => x.value)), first = !el.children.length;
+  el.innerHTML = "";
+  const done = S.list.filter((d) => d.status === "done");
+  for (const d of done) {
+    const l = document.createElement("label");
+    l.innerHTML = `<input type="checkbox" value="${d.id}" ${first || keep.has(d.id) ? "checked" : ""}><span></span>`;
+    $("span", l).textContent = d.name;
+    el.append(l);
+  }
+  if (done.length < 2) el.insertAdjacentHTML("beforeend", `<p class="hint">비교하려면 계산을 마친 데이터가 두 개 이상 있어야 합니다. 왼쪽에서 데이터를 더 추가해 계산하세요.</p>`);
+}
+$("#cmpRun").onclick = async () => {
+  const ids = $$("#cmpPick input:checked").map((x) => x.value), out = $("#cmpOut"), st = $("#cmpState");
+  if (ids.length < 2) { st.textContent = "두 개 이상 고르세요."; return; }
+  st.textContent = "거리 계산 중…"; out.innerHTML = "";
+  try {
+    const r = await post("/api/compare", { ids, metric: $("#cmpMetric").value });
+    st.textContent = "";
+    const lo = css("--seq-lo"), hi = css("--seq-hi");
+    for (const D of r.dims) {
+      let m = 0;
+      for (const row of D.matrix) for (const x of row) if (x !== null) m = Math.max(m, x);
+      const h4 = document.createElement("h4");
+      h4.innerHTML = `${glyphSvg(D.dim)}H${D.dim}`;
+      const t = document.createElement("table");
+      t.className = "matrix";
+      const head = document.createElement("tr");
+      head.innerHTML = "<th></th>" + r.names.map((_, i) => `<th>${i + 1}</th>`).join("");
+      t.append(head);
+      D.matrix.forEach((row, i) => {
+        const tr = document.createElement("tr"), th = document.createElement("th");
+        tr.style.cursor = "default";
+        th.className = "rowh"; th.textContent = `${i + 1}. ${r.names[i]}`; tr.append(th);
+        row.forEach((x, j) => {
+          const td = document.createElement("td");
+          td.className = "cell";
+          if (i === j) td.textContent = "–";
+          else { const f = x === null ? 1 : m ? x / m : 0; td.textContent = fmt(x); td.style.background = mix(lo, hi, f); td.style.color = f > 0.55 ? css("--surface") : css("--ink"); }
+          tr.append(td);
+        });
+        t.append(tr);
+      });
+      out.append(h4, t);
+      if (D.trunc_error > 0) out.insertAdjacentHTML("beforeend", `<p class="cap">막대가 많아 긴 것만 썼습니다. 오차는 ${fmt(D.trunc_error)} 이하입니다.</p>`);
+    }
+  } catch (e) { st.textContent = "⚠ " + e.message; }
+};
+
+// ---------- events
+$("#params").addEventListener("change", syncParams);
+$("#run").onclick = async () => {
+  try { await post("/api/run", { id: S.cur, params: readParams() }); $("#runErr").hidden = true; await refresh(); }
+  catch (e) { $("#runErr").hidden = false; $("#runErr").textContent = e.message; }
+};
+$("#cancel").onclick = () => post("/api/cancel", { id: S.cur }).then(refresh);
+$("#sigCancel").onclick = () => post("/api/cancel", { id: S.cur }).then(refresh);
+$("#sigRun").onclick = async () => {
+  try { await post("/api/significance", { id: S.cur, B: +$("#sigB").value, alpha: +$("#sigA").value }); await refresh(); }
+  catch (e) { $("#sigState").textContent = "⚠ " + e.message; }
+};
+$("#del").onclick = async () => { if (!confirm("이 데이터와 결과를 지울까요?")) return; const id = S.cur; delete S.data[id]; S.cur = null; await post("/api/delete", { id }); await refresh(); };
+$("#dsName").addEventListener("change", (e) => post("/api/rename", { id: S.cur, name: e.target.value }).then(refresh));
+$("#tblDim").onchange = renderTable;
+$("#vecDim").onchange = loadVector;
+$("#vecRes").onchange = () => { loadVector(); renderAll(); };
+for (const b of $$(".seg button")) b.onclick = () => { S.view = b.dataset.view; $$(".seg button").forEach((x) => x.setAttribute("aria-pressed", x === b)); drawMain(); };
+for (const b of $$(".tabs button")) b.onclick = () => {
+  S.tab = b.dataset.tab;
+  $$(".tabs button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  for (const t of ["explore", "vector", "compare"]) $("#tab-" + t).hidden = t !== S.tab;
+  if (S.tab === "vector") loadVector();
+  if (S.tab === "compare") renderCmpPick();
+  if (S.tab === "explore") { drawMain(); drawData(); drawBetti(); }
+};
+
+async function upload(files) {
+  const err = $("#upErr");
+  err.hidden = true;
+  let last = null;
+  for (const f of files) {
+    try {
+      const m = await api(`/api/upload?name=${encodeURIComponent(f.name)}&kind=${$("#upKind").value}`, { method: "POST", body: f });
+      last = m.id;
+    } catch (e) { err.hidden = false; err.textContent = `${f.name}: ${e.message}`; }
+  }
+  await refresh();
+  if (last) await select(last);
+}
+const drop = $("#drop");
+drop.onclick = () => $("#file").click();
+drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("#file").click(); } };
+$("#file").onchange = (e) => { upload([...e.target.files]); e.target.value = ""; };
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); upload([...e.dataTransfer.files]); };
+$("#sample").onchange = async (e) => {
+  const name = e.target.value;
+  if (!name) return;
+  e.target.value = "";
+  const m = await post("/api/sample", { name });
+  await refresh(); await select(m.id);
+  $("#run").click();
+};
+
+let rz = null;
+addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (res()) { drawMain(); drawData(); drawBetti(); if (S.tab === "vector") loadVector(); } }, 120); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => res() && renderAll());
+setInterval(() => { if (S.list.some((d) => d.status === "running" || d.sig_status === "running")) refresh().catch(() => {}); }, 800);
+refresh();

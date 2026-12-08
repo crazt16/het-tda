@@ -1,0 +1,38 @@
+"""hettda: HET(정확한 Vietoris-Rips 퍼시스턴트 호몰로지) 위에 만든 TDA 분석 도구.
+
+    import hettda
+    res = hettda.analyze(points, maxdim=2)            # 점구름
+    res = hettda.analyze(D, kind="distance")          # 거리행렬
+    res = hettda.analyze(series, kind="timeseries", embed_dim=3, delay=8)
+    res = hettda.analyze(edges, kind="graph")         # (u, v[, w]) 변 목록
+    res.dgms            # 차수별 (k, 2) 배열, 죽지 않는 막대는 death = inf
+    hettda.bottleneck(res.dgms[1], other.dgms[1])
+
+웹앱:  python -m hettda serve
+"""
+import os
+import sys
+
+_het = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "het")
+if _het not in sys.path:
+    sys.path.insert(0, _het)
+
+import hetpy as _hp  # noqa: E402
+
+if not (os.path.exists(_hp.lib_path("libhet")) and os.path.exists(_hp.lib_path("libhetcyc"))):
+    if os.name == "nt":
+        raise ImportError("HET 엔진 DLL이 없습니다 (het\\libhet_v3.dll 등). Windows용 배포 zip을 받아 압축을 전부 풀었는지 확인하세요.")
+    import subprocess
+    print("hettda: 엔진이 아직 빌드되지 않았습니다. build.sh 를 실행합니다 (g++ 필요, 1~2분)…", file=sys.stderr, flush=True)
+    if subprocess.call(["sh", os.path.join(os.path.dirname(_het), "build.sh")], stdout=sys.stderr) != 0:
+        raise ImportError("HET 엔진 빌드에 실패했습니다. g++ (C++17)가 설치되어 있는지 확인하고 ./build.sh 를 실행하세요.")
+
+from .pipeline import analyze, Result, prepare, default_params  # noqa: E402
+from .distances import bottleneck, wasserstein  # noqa: E402
+from .features import betti_curve, landscape, persistence_image, summary  # noqa: E402
+from .significance import bootstrap_band  # noqa: E402
+from .cycles import h1_cycle  # noqa: E402
+
+__all__ = ["analyze", "Result", "prepare", "default_params", "bottleneck", "wasserstein", "betti_curve", "landscape",
+           "persistence_image", "summary", "bootstrap_band", "h1_cycle"]
+__version__ = "1.0"

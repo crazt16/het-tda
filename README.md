@@ -1,0 +1,93 @@
+# HET TDA
+
+HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 위에 만든 TDA 분석 도구입니다.
+브라우저에서 쓰는 로컬 웹앱, 명령줄, 파이썬 API 세 가지로 쓸 수 있습니다. 엔진은 HET v55 그대로입니다.
+
+## 시작
+
+**Windows**: 압축을 푼 폴더에서 `START_WINDOWS.bat` 을 더블클릭합니다. 필요한 것을 알아서 설치하고 브라우저를 엽니다.
+(WSL이 없으면 먼저 WSL을 설치하고 다시 시작하라고 안내합니다. 그 뒤 한 번 더 더블클릭하면 됩니다.)
+끝낼 때는 검은 창을 닫습니다.
+
+**macOS / Linux**: `./start.sh` (g++ 필요. macOS는 `xcode-select --install`).
+
+직접 실행하려면: Python 3.9+, numpy, scipy, g++ (C++17)가 있는 Linux/macOS/WSL에서
+
+    python3 -m hettda serve     # 처음에 엔진을 자동으로 빌드합니다 (1~2분)
+
+서버는 이 컴퓨터(127.0.0.1)에서만 접속을 받고, 데이터는 밖으로 나가지 않습니다. 웹앱은 인터넷 연결 없이 동작합니다.
+
+## 입력
+
+| 종류 | 파일 | 처리 |
+|---|---|---|
+| 점구름 | CSV/TSV/공백 구분 텍스트, `.npy` (행 = 점) | 유클리드 거리의 Rips 필트레이션 |
+| 거리행렬 | 정사각 대칭 행렬 | 그대로 |
+| 시계열 | 열 하나(또는 여러 채널) | 지연 임베딩(차원 m, 지연 τ) 뒤 점구름으로. τ를 비우면 자기상관이 처음 1/e 아래로 내려가는 지점 |
+| 그래프 | 변 목록 `u, v[, 가중치]` (이름표 가능) | 최단경로 거리(기본) 또는 변 가중치 그대로의 flag 복합체 |
+
+종류는 파일 모양으로 자동 판단하고(정사각 대칭 → 거리행렬, 열 하나 → 시계열, 파일 이름에 edge/graph/network → 그래프),
+올릴 때 직접 고를 수도 있습니다. `examples/`에 종류별 예제 파일이 있고, 웹앱의 "예제" 메뉴에도 정답이 알려진 데이터 8개가 있습니다.
+
+## 기능
+
+- **다이어그램 · 바코드 · 베티 곡선**: 차수는 색과 모양으로 구분합니다(H0 원, H1 삼각형, H2 사각형).
+- **대표 사이클 (H1)**: 다이어그램의 점이나 막대를 누르면 그 고리를 데이터 위에 그립니다. 시계열은 원래 신호 위에도 표시합니다.
+  정확한 대표입니다: HET로 다듬은 복합체에서 경계 행렬을 축약해, birth 변을 지나는 가장 짧은 닫힌 길이
+  "b에서 태어나 d에서 죽는다"를 만족하면 그 길을, 아니면 죽음 삼각형의 축약된 열을 보여 줍니다(`het/cyc.cpp`).
+- **유의성**: 데이터를 복원추출로 B번 다시 뽑아 원래 다이어그램과의 bottleneck 거리 분포를 구하고, (1−α) 분위수 c에 대해
+  persistence > 2c 인 막대를 유의하다고 표시합니다.
+- **다이어그램 간 거리**: bottleneck(정확), 2-Wasserstein. 여러 데이터의 쌍별 거리 행렬을 차수별로 보여 줍니다.
+- **ML용 벡터화**: 차수별 통계 6개, 베티 곡선, 퍼시스턴스 랜드스케이프, 퍼시스턴스 이미지. CSV/JSON으로 내보냅니다.
+- **큰 데이터**: 스케일 상한(값 또는 쌍 거리 분위수)을 주거나, maxmin 표본을 씁니다. 변 수가 예산을 넘을 것 같으면
+  자동으로 maxmin 표본으로 줄이고, 표본의 덮개 반지름 r과 오차 상한(bottleneck ≤ 2r)을 알려 줍니다.
+  계산은 따로 뜬 프로세스에서 돌아 언제든 취소할 수 있습니다.
+
+## 명령줄
+
+    python -m hettda run examples/torus.csv --maxdim 2 --bootstrap 30
+    python -m hettda run examples/lorenz_x.csv --embed-dim 3 --stride 4
+    python -m hettda run examples/ring_edges.csv --graph-mode shortest
+    python -m hettda run big.npy --maxdim 2 --threshold 0.08 --subsample none
+
+결과 폴더(`파일이름_tda/`)에 `diagram.csv`, `features.csv`, `summary.json`을 씁니다. 옵션은 `python -m hettda run -h`.
+
+## 파이썬
+
+    import hettda
+    res = hettda.analyze(X, maxdim=2)                       # res.dgms[k]: (막대 수, 2), 죽지 않는 막대는 death = inf
+    res = hettda.analyze(D, kind="distance", maxdim=1)
+    res = hettda.analyze(x, kind="timeseries", embed_dim=3, delay=8)
+    res = hettda.analyze(edges, kind="graph")
+    hettda.bottleneck(res.dgms[1], other.dgms[1]); hettda.wasserstein(a, b, q=2)
+    hettda.h1_cycle(res, 0)                                 # 가장 긴 H1 막대의 대표 사이클
+    hettda.betti_curve(dgm, grid); hettda.landscape(dgm, grid, k=5); hettda.persistence_image(dgm, res=20)
+
+부트스트랩은 `hettda.pipeline.prepare` → `run_ph` → `hettda.bootstrap_band(prep, res, B=30)` 순서로 씁니다.
+
+## 알아둘 한계
+
+- **유의성은 경험적 기준입니다.** 엄밀한 검정이 아니며, 기준 길이가 잡음 막대의 최댓값 근처에 놓이기 때문에 막대가 아주 많은
+  차수(특히 H0)에서는 잡음의 꼬리 몇 개가 유의로 표시될 수 있습니다. 토러스 예제(점 1500)에서 H1은 2개, H2는 1개로 맞게 나오지만
+  H0은 18개가 표시됩니다. flag 모드의 그래프에는 쓸 수 없습니다.
+- **대표 사이클은 H1만** 지원합니다. (birth, death)가 같은 막대가 여럿이면 같은 사이클이 나올 수 있습니다. 최단경로 모드의 그래프에서는
+  사이클의 변이 "거리 b 이하인 쌍"이라 원래 그래프의 변이 아닐 수 있습니다.
+- 3차원을 넘는 점구름은 주성분 3개로, 거리행렬과 그래프는 고전적 MDS로 펼쳐 그립니다. 그림만 근사이고 계산은 원래 거리로 합니다.
+  좌표가 없는 데이터가 3000점을 넘으면 데이터 그림은 생략합니다.
+- 막대가 3000개(Wasserstein은 1500개)를 넘는 다이어그램의 거리는 긴 막대만으로 계산하고, 그때의 오차 상한을 함께 표시합니다.
+- 최단경로 모드는 꼭짓점 6000개까지입니다.
+- 웹앱의 데이터와 결과는 서버 메모리에만 있습니다. 서버를 끄면 사라지므로 필요한 것은 내보내 두세요.
+
+## 점검
+
+    python tests/test_hettda.py
+
+정답이 알려진 모양(원, 두 원, 토러스, 구면, 주기 신호, 고리 그래프), bottleneck의 전수 대조, 모든 H1 막대의 대표 사이클,
+파일 읽기, 웹 API(업로드·계산·취소·내보내기·비교)를 확인합니다.
+
+## 구성
+
+    het/        HET v55 엔진 (het.cpp, fph.cpp, hetpy.py, hetph.py) + cyc.cpp (대표 사이클)
+    hettda/     분석 코드 (pipeline, features, distances, significance, cycles), 서버, 화면(static/)
+    examples/   예제 파일
+    tests/      점검 스크립트

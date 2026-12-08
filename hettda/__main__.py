@@ -1,0 +1,83 @@
+"""python -m hettda serve            웹앱
+python -m hettda run FILE [옵션]   파일 하나를 분석해 결과 파일을 씁니다"""
+import argparse
+import json
+import os
+import sys
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="hettda", description="HET 기반 TDA 분석 도구")
+    sub = ap.add_subparsers(dest="cmd")
+    s = sub.add_parser("serve", help="로컬 웹앱을 띄웁니다")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--no-browser", action="store_true")
+    r = sub.add_parser("run", help="파일 하나를 분석합니다")
+    r.add_argument("file")
+    r.add_argument("--kind", choices=["points", "distance", "timeseries", "graph"], help="입력 종류 (기본: 자동)")
+    r.add_argument("--maxdim", type=int, default=1)
+    r.add_argument("--threshold", type=float)
+    r.add_argument("--quantile", type=float, help="쌍 거리의 분위수를 스케일 상한으로")
+    r.add_argument("--normalize", choices=["none", "zscore", "minmax"], default="none")
+    r.add_argument("--subsample", choices=["auto", "none", "maxmin", "random"], default="auto")
+    r.add_argument("--size", type=int, default=2000, help="서브샘플 크기")
+    r.add_argument("--embed-dim", type=int, default=3)
+    r.add_argument("--delay", type=int)
+    r.add_argument("--stride", type=int, default=1)
+    r.add_argument("--graph-mode", choices=["shortest", "flag"], default="shortest")
+    r.add_argument("--bootstrap", type=int, default=0, help="유의성 부트스트랩 횟수 (0: 안 함)")
+    r.add_argument("--alpha", type=float, default=0.05)
+    r.add_argument("--threads", type=int, default=0)
+    r.add_argument("--out", default=None, help="결과 폴더 (기본: 파일이름_tda)")
+    a = ap.parse_args(argv)
+    if a.cmd == "serve":
+        from .server import serve
+        return serve(a.host, a.port, not a.no_browser)
+    if a.cmd != "run":
+        ap.print_help()
+        return 1
+    import numpy as np
+    from . import features, io as tio, pipeline, significance
+    with open(a.file, "rb") as f:
+        raw = tio.load_any(f.read(), os.path.basename(a.file), a.kind)
+    prm = {"maxdim": a.maxdim, "threshold": a.threshold, "threshold_quantile": a.quantile, "normalize": a.normalize,
+           "subsample": a.subsample, "subsample_size": a.size, "embed_dim": a.embed_dim, "delay": a.delay, "stride": a.stride,
+           "graph_mode": a.graph_mode if raw["kind"] == "graph" else None, "threads": a.threads}
+    prep = pipeline.prepare(raw, prm)
+    res = pipeline.run_ph(prep)
+    band = significance.bootstrap_band(prep, res, B=a.bootstrap, alpha=a.alpha) if a.bootstrap > 0 else None
+    out = a.out or os.path.splitext(a.file)[0] + "_tda"
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "diagram.csv"), "w", encoding="utf-8") as f:
+        f.write("dim,birth,death,persistence" + (",significant" if band else "") + "\n")
+        for k, g in enumerate(res.dgms):
+            for i, (b, e) in enumerate(g):
+                f.write(f"{k},{float(b)!r},{float(e)!r},{float(e - b)!r}" + (f",{int(band['significant'][k][i])}" if band else "") + "\n")
+    vec, names = features.feature_vector(res.dgms, np.linspace(0, res.threshold, 100))
+    with open(os.path.join(out, "features.csv"), "w", encoding="utf-8") as f:
+        f.write("feature,value\n")
+        for nm, x in zip(names, vec):
+            f.write(f"{nm},{float(x)!r}\n")
+    summ = {"file": a.file, "kind": res.kind, "n": res.n, "threshold": res.threshold, "notes": res.notes, "info": res.info,
+            "summary": {f"H{k}": features.summary(g) for k, g in enumerate(res.dgms)}}
+    if band:
+        summ["significance"] = {"alpha": a.alpha, "B": a.bootstrap, "c": band["c"],
+                                "significant_bars": [int(s.sum()) for s in band["significant"]]}
+    with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
+        json.dump(summ, f, ensure_ascii=False, indent=1)
+    print(f"{res.kind}: 점 {res.n}개, 스케일 상한 {res.threshold:.6g}, 변 {res.info.get('edges', '?')}개, {res.info.get('t_total', 0):.2f}초")
+    for nt in res.notes:
+        print("  참고:", nt)
+    for k, g in enumerate(res.dgms):
+        s_ = features.summary(g)
+        line = f"  H{k}: 막대 {s_['bars']}개 (죽지 않는 것 {s_['essential']}), 가장 긴 유한 막대 {s_['max_persistence']:.4g}"
+        if band:
+            line += f", 유의한 막대 {int(band['significant'][k].sum())}개 (2c = {2 * band['c'][k]:.4g})"
+        print(line)
+    print("결과:", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

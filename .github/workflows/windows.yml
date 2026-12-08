@@ -1,0 +1,78 @@
+name: windows-build
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build engine DLLs (AVX2 build and a fallback for older CPUs)
+        shell: msys2 {0}
+        run: |
+          cd het
+          F="-O3 -std=c++17 -pthread -shared -static -static-libgcc -static-libstdc++"
+          g++ $F -march=x86-64-v3 -o libhet_v3.dll het.cpp fph.cpp
+          g++ $F -march=x86-64-v2 -o libhet_v2.dll het.cpp fph.cpp
+          g++ $F -march=x86-64-v2 -o libhetcyc.dll cyc.cpp
+          ls -la *.dll
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Bundle (embedded Python + numpy + scipy + app)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $v = "3.12.8"
+          $root = "dist/HET-TDA"
+          New-Item -ItemType Directory -Force "$root/python", "$root/app" | Out-Null
+          Invoke-WebRequest "https://www.python.org/ftp/python/$v/python-$v-embed-amd64.zip" -OutFile py.zip
+          Expand-Archive py.zip "$root/python"
+          python -m pip install --no-compile --only-binary=:all: --target "$root/python/Lib/site-packages" numpy scipy
+          Set-Content -Encoding ascii "$root/python/python312._pth" "python312.zip`r`n.`r`nLib\site-packages`r`n..\app"
+          Copy-Item -Recurse het, hettda, examples, tests "$root/app/"
+          Copy-Item windows/HET-TDA.bat, README.md "$root/"
+          Get-ChildItem -Recurse -Directory -Filter __pycache__ $root | Remove-Item -Recurse -Force
+          Get-ChildItem -Recurse -Directory -Include tests -Path "$root/python/Lib/site-packages" | Remove-Item -Recurse -Force
+
+      - name: Test the bundle (AVX2 build)
+        shell: pwsh
+        run: dist\HET-TDA\python\python.exe -X utf8 dist\HET-TDA\app\tests\test_hettda.py
+
+      - name: Test the bundle (fallback build)
+        shell: pwsh
+        run: |
+          $env:HETLIB = (Resolve-Path dist\HET-TDA\app\het\libhet_v2.dll).Path
+          dist\HET-TDA\python\python.exe -X utf8 dist\HET-TDA\app\tests\test_hettda.py
+
+      - name: Launcher starts the server
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath cmd.exe -ArgumentList "/c", "dist\HET-TDA\HET-TDA.bat" -PassThru -WindowStyle Hidden
+          $ok = $false
+          foreach ($i in 1..60) {
+            Start-Sleep -Milliseconds 500
+            try { $r = Invoke-WebRequest "http://127.0.0.1:8765/api/state" -UseBasicParsing; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
+          }
+          Get-Process python -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $ok) { throw "launcher did not start the server" }
+
+      - name: Clean test leftovers
+        shell: pwsh
+        run: Get-ChildItem -Recurse -Directory -Filter __pycache__ dist | Remove-Item -Recurse -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HET-TDA-windows
+          path: dist
+          compression-level: 9

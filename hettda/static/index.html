@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HET TDA</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="brand">
+      <svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+        <line x1="3" y1="25" x2="25" y2="3" stroke="currentColor" stroke-width="1.5" opacity=".35"/>
+        <circle cx="7" cy="12" r="2.6" fill="var(--h0)"/><path d="M12 4 l3.2 5.6 h-6.4z" fill="var(--h1)"/><rect x="15.5" y="12.5" width="5" height="5" fill="var(--h2)"/>
+      </svg>
+      <div><h1>HET TDA</h1><p>정확한 퍼시스턴트 호몰로지 분석</p></div>
+    </div>
+
+    <section>
+      <h2>데이터</h2>
+      <ul id="dsList" class="ds-list"></ul>
+      <p id="dsEmpty" class="hint">아직 데이터가 없습니다. 파일을 올리거나 예제를 불러오세요.</p>
+    </section>
+
+    <section>
+      <h2>데이터 추가</h2>
+      <label class="field"><span>입력 종류</span>
+        <select id="upKind">
+          <option value="">자동으로 판단</option>
+          <option value="points">점구름 (행 = 점)</option>
+          <option value="distance">거리행렬</option>
+          <option value="timeseries">시계열</option>
+          <option value="graph">그래프 변 목록 (u, v[, 가중치])</option>
+        </select>
+      </label>
+      <div id="drop" class="drop" tabindex="0" role="button" aria-label="파일 올리기">
+        <strong>파일을 여기에 놓거나 눌러서 고르기</strong>
+        <span>CSV · TSV · TXT · NPY</span>
+        <input id="file" type="file" multiple hidden accept=".csv,.tsv,.txt,.dat,.npy,.npz,.edges">
+      </div>
+      <label class="field"><span>예제</span>
+        <select id="sample"><option value="">예제 불러오기…</option></select>
+      </label>
+      <p id="upErr" class="err" hidden></p>
+    </section>
+    <footer>이 컴퓨터 안에서만 계산합니다. 데이터는 밖으로 나가지 않습니다.</footer>
+  </aside>
+
+  <main id="main">
+    <div id="welcome" class="welcome">
+      <h2>데이터의 모양을 재 봅니다</h2>
+      <p>점구름, 거리행렬, 시계열, 네트워크에서 연결 성분(H0), 고리(H1), 빈 공간(H2)이 어느 스케일에서 생기고 사라지는지 계산합니다. 근사 없이 정확한 Vietoris–Rips 퍼시스턴트 호몰로지입니다.</p>
+      <p>왼쪽에서 파일을 올리거나 예제를 하나 불러오면 시작합니다.</p>
+    </div>
+
+    <div id="work" hidden>
+      <header class="head">
+        <div>
+          <input id="dsName" class="title" aria-label="데이터 이름">
+          <p id="dsMeta" class="meta"></p>
+        </div>
+        <button id="del" class="ghost" title="이 데이터 지우기">지우기</button>
+      </header>
+
+      <form id="params" class="params" onsubmit="return false">
+        <label class="field"><span>최고 차수</span>
+          <select name="maxdim"><option value="0">H0 (성분)</option><option value="1">H1까지 (고리)</option><option value="2">H2까지 (빈 공간)</option><option value="3">H3까지</option></select></label>
+        <label class="field"><span>스케일 상한</span>
+          <select id="thrMode"><option value="auto">자동 (막대를 잃지 않는 최소)</option><option value="value">값으로</option><option value="quantile">쌍 거리 분위수로</option></select></label>
+        <label class="field" id="thrValWrap" hidden><span id="thrValLabel">값</span><input id="thrVal" type="number" step="any" min="0"></label>
+        <label class="field" data-for="points timeseries"><span>정규화</span>
+          <select name="normalize"><option value="none">없음</option><option value="zscore">열별 표준화</option><option value="minmax">열별 0–1</option></select></label>
+        <label class="field" data-for="points timeseries distance graph-shortest"><span>서브샘플</span>
+          <select name="subsample"><option value="auto">자동 (클 때만)</option><option value="none">없음 (전체)</option><option value="maxmin">maxmin 표본</option><option value="random">무작위 표본</option></select></label>
+        <label class="field" id="subSizeWrap" hidden><span>표본 크기</span><input name="subsample_size" type="number" min="2" step="1" value="2000"></label>
+        <label class="field" data-for="timeseries"><span>임베딩 차원</span><input name="embed_dim" type="number" min="1" max="20" step="1" value="3"></label>
+        <label class="field" data-for="timeseries"><span>지연 τ</span><input name="delay" type="number" min="1" step="1" placeholder="자동"></label>
+        <label class="field" data-for="timeseries"><span>간격 (몇 번째마다)</span><input name="stride" type="number" min="1" step="1" value="1"></label>
+        <label class="field" data-for="graph"><span>그래프 해석</span>
+          <select name="graph_mode"><option value="shortest">최단경로 거리</option><option value="flag">변 가중치 그대로 (flag)</option></select></label>
+        <div class="run">
+          <button id="run" class="primary">계산</button>
+          <button id="cancel" class="ghost" hidden>취소</button>
+          <span id="runState" class="meta" role="status"></span>
+        </div>
+      </form>
+      <p id="runErr" class="err" hidden></p>
+      <ul id="notes" class="notes"></ul>
+
+      <div id="results" hidden>
+        <nav class="tabs" role="tablist">
+          <button role="tab" data-tab="explore" aria-selected="true">탐색</button>
+          <button role="tab" data-tab="vector" aria-selected="false">벡터화 · 내보내기</button>
+          <button role="tab" data-tab="compare" aria-selected="false">비교</button>
+        </nav>
+
+        <section id="tab-explore">
+          <div id="tiles" class="tiles"></div>
+          <div class="split">
+            <div class="card">
+              <div class="card-head">
+                <div class="seg" role="group" aria-label="보기">
+                  <button data-view="diagram" aria-pressed="true">다이어그램</button><button data-view="barcode" aria-pressed="false">바코드</button>
+                </div>
+                <div id="legend" class="legend"></div>
+              </div>
+              <div class="plot"><canvas id="cvMain" height="420"></canvas></div>
+              <p id="mainCap" class="cap"></p>
+            </div>
+            <div class="card">
+              <div class="card-head"><h3>데이터</h3><span id="viewHint" class="meta"></span></div>
+              <div class="plot"><canvas id="cvData" height="420"></canvas></div>
+              <canvas id="cvSeries" height="70" hidden></canvas>
+              <p id="dataCap" class="cap"></p>
+            </div>
+          </div>
+
+          <div class="split">
+            <div class="card">
+              <div class="card-head"><h3>베티 곡선</h3><span class="meta">스케일마다 살아 있는 막대 수</span></div>
+              <div class="plot"><canvas id="cvBetti" height="240"></canvas></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h3>유의성</h3></div>
+              <p class="body">데이터를 다시 뽑아 다이어그램이 얼마나 흔들리는지 재고, 그보다 긴 막대만 신호로 표시합니다. 엄밀한 검정이 아니라 경험적 기준이며 대체로 보수적입니다.</p>
+              <div class="row">
+                <label class="field sm"><span>반복 횟수</span><input id="sigB" type="number" min="5" max="500" value="30"></label>
+                <label class="field sm"><span>유의수준 α</span><input id="sigA" type="number" min="0.001" max="0.5" step="0.01" value="0.05"></label>
+                <button id="sigRun" class="primary">유의성 계산</button>
+                <button id="sigCancel" class="ghost" hidden>취소</button>
+              </div>
+              <p id="sigState" class="meta" role="status"></p>
+              <div id="sigOut"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>막대 표</h3>
+              <label class="field inline"><span>차수</span><select id="tblDim"></select></label></div>
+            <div class="table-wrap"><table id="bars"><thead><tr><th>#</th><th>birth</th><th>death</th><th>persistence</th><th>유의</th></tr></thead><tbody></tbody></table></div>
+            <p id="tblCap" class="cap"></p>
+          </div>
+        </section>
+
+        <section id="tab-vector" hidden>
+          <div class="row">
+            <label class="field sm"><span>차수</span><select id="vecDim"></select></label>
+            <label class="field sm"><span>이미지 해상도</span><input id="vecRes" type="number" min="4" max="64" value="20"></label>
+          </div>
+          <div class="split">
+            <div class="card"><div class="card-head"><h3>퍼시스턴스 이미지</h3><span class="meta">가로 birth · 세로 persistence</span></div>
+              <div class="plot"><canvas id="cvImg" height="340"></canvas></div></div>
+            <div class="card"><div class="card-head"><h3>퍼시스턴스 랜드스케이프</h3><span class="meta">λ₁ … λ₅</span></div>
+              <div class="plot"><canvas id="cvLand" height="340"></canvas></div></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>내보내기</h3></div>
+            <p class="body">기계학습에 바로 넣을 수 있는 벡터(차수별 통계 6개, 베티 곡선, 랜드스케이프 5줄, 퍼시스턴스 이미지)와 원본 다이어그램을 파일로 받습니다.</p>
+            <div class="row">
+              <a class="btn" data-export="diagram">다이어그램 CSV 받기</a>
+              <a class="btn" data-export="features">특징 벡터 CSV 받기</a>
+              <a class="btn" data-export="betti">베티 곡선 CSV 받기</a>
+              <a class="btn" data-export="json">전체 결과 JSON 받기</a>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-compare" hidden>
+          <div class="card">
+            <div class="card-head"><h3>다이어그램 사이의 거리</h3></div>
+            <p class="body">계산을 마친 데이터 두 개 이상을 골라 차수별로 비교합니다. 죽지 않는 막대의 수가 다르면 거리는 ∞입니다.</p>
+            <div id="cmpPick" class="checks"></div>
+            <div class="row">
+              <label class="field sm"><span>거리</span><select id="cmpMetric"><option value="bottleneck">bottleneck</option><option value="wasserstein">2-Wasserstein</option></select></label>
+              <button id="cmpRun" class="primary">거리 계산</button>
+              <span id="cmpState" class="meta" role="status"></span>
+            </div>
+            <div id="cmpOut"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+<div id="tip" class="tip" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
