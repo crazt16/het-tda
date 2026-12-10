@@ -5,9 +5,12 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
 
 ## 시작
 
-**Windows**: 압축을 푼 폴더에서 `START_WINDOWS.bat` 을 더블클릭합니다. 필요한 것을 알아서 설치하고 브라우저를 엽니다.
-(WSL이 없으면 먼저 WSL을 설치하고 다시 시작하라고 안내합니다. 그 뒤 한 번 더 더블클릭하면 됩니다.)
+**Windows (설치 없이)**: [Releases](https://github.com/crazt16/het-tda/releases/latest)에서 `HET-TDA-windows.zip`을 받아
+압축을 모두 풀고, `HET-TDA` 폴더의 `HET-TDA.bat`을 더블클릭합니다. 파이썬과 엔진이 들어 있어서 따로 설치할 것이 없습니다.
 끝낼 때는 검은 창을 닫습니다.
+
+**Windows (소스에서)**: 저장소를 받아 압축을 푼 폴더에서 `START_WINDOWS.bat` 을 더블클릭합니다. WSL 안에서 필요한 것을 알아서
+설치하고 브라우저를 엽니다. (WSL이 없으면 먼저 WSL을 설치하고 다시 시작하라고 안내합니다. 그 뒤 한 번 더 더블클릭하면 됩니다.)
 
 **macOS / Linux**: `./start.sh` (g++ 필요. macOS는 `xcode-select --install`).
 
