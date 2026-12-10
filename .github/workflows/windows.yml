@@ -2,6 +2,11 @@ name: windows-build
 on:
   push:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Also publish the tested bundle as a release with this tag (e.g. v55). Leave empty to only build."
+        required: false
+        default: ""
 
 jobs:
   build:
@@ -86,3 +91,28 @@ jobs:
           name: HET-TDA-windows
           path: dist
           compression-level: 9
+
+      # A tag v* (or Run workflow with a release tag) also publishes the tested bundle as a GitHub Release:
+      # HET-TDA-windows.zip holds the HET-TDA folder; the notes come from windows/RELEASE_NOTES.md.
+      - name: Zip the bundle for the release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        shell: pwsh
+        run: |
+          Push-Location dist
+          7z a -tzip -mx=7 ..\HET-TDA-windows.zip HET-TDA | Out-Null
+          Pop-Location
+          Get-Item HET-TDA-windows.zip | Format-List Name, Length
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" HET-TDA-windows.zip --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" HET-TDA-windows.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "HET TDA $TAG (Windows)" --notes-file windows/RELEASE_NOTES.md
+          fi
