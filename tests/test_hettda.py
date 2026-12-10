@@ -198,6 +198,112 @@ r_d = hettda.analyze(squareform(pdist(samples.torus(500, seed=7))), kind="distan
 check("cup: keep_edges on a distance matrix = trimming again", cup_key(hettda.cup_products(r_d))
       == cup_key(hettda.cup_products(hettda.analyze(squareform(pdist(samples.torus(500, seed=7))), kind="distance", maxdim=2))))
 
+# ---- 국소 호몰로지: 점마다 H_*(X, X - x)를 퍼시스턴스로 (원뿔 구성으로 HET 한 번)
+from hettda import local as hlocal  # noqa: E402
+
+
+def far_from(X, d, lo, hi):
+    return np.flatnonzero((d > lo) & (d < hi))
+
+
+rng_l = np.random.default_rng(5)
+okb = True
+info_b = []
+for arms, want in ((3, [0, 2, 0]), (4, [0, 3, 0])):
+    Yb = samples.branches(1500, arms=arms)
+    rad = np.linalg.norm(Yb, axis=1)
+    rb_ = hlocal.suggest_radius(X=Yb)
+    arm = rng_l.choice(far_from(Yb, rad, 2.5 * rb_, 1 - 2.5 * rb_), 30, replace=False)
+    ends = np.argsort(-rad)[:3]
+    lb = hettda.local_homology(X=Yb, centers=np.r_[np.argmin(rad), arm, ends])
+    okb &= lb.betti[0].tolist() == want and lb.types[0] == "singular" and lb.types[1:31] == ["1"] * 30 \
+        and lb.types[31:] == ["boundary"] * 3
+    info_b.append(f"{arms} arms: {lb.betti[0].tolist()}")
+check("local: Y / X junction has H1 = F^2 / F^3, points on the arms are 1-manifold points, arm ends are boundary", okb,
+      ", ".join(info_b))
+P_l = samples.plane_line(4000)
+rad_all = np.linalg.norm(P_l, axis=1)
+cs_l = np.r_[np.argmin(rad_all), np.argsort(rad_all)[1:6], rng_l.choice(4000, 400, replace=False)]
+lp = hettda.local_homology(X=P_l, maxdim=2, centers=cs_l)
+lp_types = np.array(lp.types)
+Pc, rad = P_l[cs_l], rad_all[cs_l]
+on_line = (np.abs(Pc[:, 0]) < 1e-12) & (np.abs(Pc[:, 1]) < 1e-12)
+inside = np.abs(Pc).max(axis=1) < 1 - 2.2 * lp.r              # away from the edges of the square and the segment ends
+far_ = rad > 2.2 * lp.r
+check("local: plane pierced by a line: the crossing has (H0, H1, H2) = (0, 2, 1), plane points '2', line points '1'",
+      lp.betti[0].tolist() == [0, 2, 1] and (lp_types[inside & far_ & ~on_line] == "2").all()
+      and (lp_types[inside & far_ & on_line] == "1").all() and set(lp_types[rad < 0.3 * lp.r]) == {"singular"},
+      f"r = {lp.r:.3f}, {lp.counts()}, {lp.t:.1f}s")
+S_l = samples.sphere(3000)
+ls_ = hettda.local_homology(X=S_l, centers=40)
+check("local: every point of a sphere is a 2-manifold point (40 maxmin centers)", ls_.types == ["2"] * 40 and len(set(ls_.centers)) == 40,
+      ls_.counts())
+
+# 원뿔 구성 = 상대 호몰로지: 원뿔 없이 상대 사슬 복합체 C(VR_t(B)) / C(VR_t(A))의 랭크로 센 베티수와 비교
+from scipy.spatial import cKDTree  # noqa: E402
+
+
+def rel_betti(P, dc, r, t, maxdim):
+    m = len(P)
+    D_ = squareform(pdist(P))
+    adj = [set(np.flatnonzero(D_[i] <= t).tolist()) - {i} for i in range(m)]
+    inner = dc < r
+    simp = {0: [(i,) for i in range(m)]}
+    for k in range(1, maxdim + 2):
+        simp[k] = [s_ + (v,) for s_ in simp[k - 1] for v in sorted(set.intersection(*(adj[u] for u in s_))) if v > s_[-1]]
+    rel = {k: [s_ for s_ in v if inner[list(s_)].any()] for k, v in simp.items()}
+    pos = {k: {s_: i for i, s_ in enumerate(v)} for k, v in rel.items()}
+    rank = {}
+    for k in range(1, maxdim + 2):
+        piv = {}
+        for s_ in rel[k]:
+            x = 0
+            for j in range(len(s_)):
+                f = s_[:j] + s_[j + 1:]
+                if f in pos[k - 1]:
+                    x |= 1 << pos[k - 1][f]
+            while x and (x.bit_length() - 1) in piv:
+                x ^= piv[x.bit_length() - 1]
+            if x:
+                piv[x.bit_length() - 1] = x
+        rank[k] = len(piv)
+    return [len(rel[k]) - rank.get(k, 0) - rank.get(k + 1, 0) for k in range(maxdim + 1)]
+
+
+oko = True
+for X_o, r_o in ((samples.branches(150, arms=3, seed=2), 0.25), (samples.plane_line(260, seed=2), 0.5)):   # small balls
+    cs_o = np.r_[np.argmin(np.linalg.norm(X_o, axis=1)), rng_l.choice(len(X_o), 4, replace=False)]
+    lo_ = hettda.local_homology(X=X_o, r=r_o, eps=0.6 * r_o, centers=cs_o, maxdim=2, keep_diagrams=True, prune=False)
+    tr_ = cKDTree(X_o)
+    for t_i, c_o in enumerate(cs_o):
+        idx_o = np.array(sorted(tr_.query_ball_point(X_o[c_o], lo_.s)))
+        dc_o = np.linalg.norm(X_o[idx_o] - X_o[c_o], axis=1)
+        for tt in (0.1 * r_o, 0.25 * r_o, 0.4 * r_o, 0.55 * r_o):
+            got = [int(((d[:, 0] <= tt) & (d[:, 1] > tt)).sum()) for d in lo_.dgms[t_i]]
+            oko &= got == rel_betti(X_o[idx_o], dc_o, r_o, tt, 2)
+check("local: cone filtration = relative homology H_*(VR_t(B), VR_t(A)) (independent rank count, 4 scales x 5 points x 2 shapes)", oko)
+
+
+def dg_same(a, b):
+    return all(len(x) == len(y) and np.array_equal(np.isinf(np.sort(x, 0)), np.isinf(np.sort(y, 0)))
+               and np.allclose(np.sort(x, 0)[np.isfinite(np.sort(x, 0))], np.sort(y, 0)[np.isfinite(np.sort(y, 0))])
+               for x, y in zip(a, b))
+
+
+X_e = samples.plane_line(1500, seed=4)
+cs_e = rng_l.choice(1500, 12, replace=False)
+e1 = hettda.local_homology(X=X_e, centers=cs_e, maxdim=2, keep_diagrams=True, threads=2)
+e2 = hettda.local_homology(X=X_e, centers=cs_e, maxdim=2, keep_diagrams=True, threads=1, prune=False, s=2.6 * e1.r)
+e3 = hettda.local_homology(D=squareform(pdist(X_e)), r=e1.r, centers=cs_e, maxdim=2, keep_diagrams=True)
+e4 = hettda.local_homology(X=X_e, maxdim=2, keep_diagrams=True)
+check("local: same diagrams pruned or not, larger outer radius (excision), distance matrix, all-points graph, 1 or 2 threads",
+      all(dg_same(e1.dgms[t], e2.dgms[t]) and dg_same(e1.dgms[t], e3.dgms[t]) and dg_same(e1.dgms[t], e4.dgms[c])
+          for t, c in enumerate(cs_e)))
+r_lr = hettda.analyze(samples.branches(2000, arms=3), maxdim=1, subsample="maxmin", subsample_size=1200)
+l_r = hettda.local_homology(r_lr, centers=10)
+check("local: from an analyze() result (subsampled points), with the original row numbers",
+      len(l_r.centers) == 10 and l_r.index is not None and (l_r.index == r_lr.index[l_r.centers]).all(), l_r.counts())
+
 # ---- 유의성
 _, raw, prm = samples.make("circle")
 prep = pipeline.prepare(raw, prm)

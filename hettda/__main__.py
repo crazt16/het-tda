@@ -29,6 +29,10 @@ def main(argv=None):
     r.add_argument("--bootstrap", type=int, default=0, help="유의성 부트스트랩 횟수 (0: 안 함)")
     r.add_argument("--alpha", type=float, default=0.05)
     r.add_argument("--cup", action="store_true", help="H1 x H1 -> H2 cup product 바코드도 계산합니다 (cup.csv)")
+    r.add_argument("--local", action="store_true", help="점마다 국소 호몰로지(다양체 차원, 특이점, 경계)를 계산합니다 (local.csv)")
+    r.add_argument("--local-radius", type=float, help="국소 호몰로지 반지름 r (기본: 자동, k=8 이웃 거리의 95 백분위 x 4)")
+    r.add_argument("--local-centers", type=int, help="국소 호몰로지를 계산할 점 수 (maxmin 표본; 기본: 전부)")
+    r.add_argument("--local-window", type=float, default=0.5, help="창 [window*r, r] 동안 사는 막대만 셉니다 (기본 0.5)")
     r.add_argument("--threads", type=int, default=0)
     r.add_argument("--out", default=None, help="결과 폴더 (기본: 파일이름_tda)")
     a = ap.parse_args(argv)
@@ -76,6 +80,19 @@ def main(argv=None):
                 f.write(f"{float(b)!r},{float(e)!r},{float(e - b)!r},{fa[0]!r},{fa[1]!r},{fb[0]!r},{fb[1]!r}\n")
         summ["cup"] = {"bars": int(len(cp["cup"])), "max_persistence": float(max((e - b for b, e in cp["cup"]), default=0.0)),
                        "edges": cp["edges"], "kept": cp["kept"], "triangles": cp["triangles"], "t": cp["t"]}
+    lh = None
+    if a.local:
+        from .local import local_homology
+        lh = local_homology(res, r=a.local_radius, centers=a.local_centers, window=a.local_window, threads=a.threads)
+        nk = lh.betti.shape[1]
+        with open(os.path.join(out, "local.csv"), "w", encoding="utf-8") as f:
+            f.write("point,index,type,score,ball," + ",".join(f"betti{k}" for k in range(nk)) + "\n")
+            for t, c in enumerate(lh.centers):
+                oi = int(lh.index[t]) if lh.index is not None else int(c)
+                f.write(f"{int(c)},{oi},{lh.types[t]},{int(lh.score[t])},{int(lh.ball[t])},"
+                        + ",".join(str(int(v)) for v in lh.betti[t]) + "\n")
+        summ["local"] = {"r": lh.r, "eps": lh.eps, "window": lh.window, "maxdim": nk - 1, "points": int(len(lh.centers)),
+                         "types": lh.counts(), "t": lh.t}
     with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summ, f, ensure_ascii=False, indent=1)
     print(f"{res.kind}: 점 {res.n}개, 스케일 상한 {res.threshold:.6g}, 변 {res.info.get('edges', '?')}개, {res.info.get('t_total', 0):.2f}초")
@@ -90,6 +107,9 @@ def main(argv=None):
     if cp is not None:
         top = ", ".join(f"[{b:.4g}, {e:.4g})" for b, e in cp["cup"][:3])
         print(f"  cup H1 x H1 -> H2: 막대 {len(cp['cup'])}개 {top} (변 {cp['edges']} -> {cp['kept']}개로 다듬어 {cp['t']:.2f}초)")
+    if lh is not None:
+        cnt = ", ".join(f"{k} {v}" for k, v in sorted(lh.counts().items(), key=lambda kv: -kv[1]))
+        print(f"  국소 호몰로지: 점 {len(lh.centers)}개, r = {lh.r:.4g}, 창 [{lh.window * lh.eps:.4g}, {lh.eps:.4g}] -> {cnt} ({lh.t:.2f}초)")
     print("결과:", out)
     return 0
 

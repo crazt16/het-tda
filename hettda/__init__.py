@@ -8,6 +8,7 @@
     res.dgms            # 차수별 (k, 2) 배열, 죽지 않는 막대는 death = inf
     hettda.bottleneck(res.dgms[1], other.dgms[1])
     hettda.cup_products(res)["cup"]                   # H1 x H1 -> H2 cup product 바코드
+    hettda.local_homology(res).types                  # 점마다 국소 모양: '1', '2' (다양체 차원), 'singular', 'boundary'
 
 웹앱:  python -m hettda serve
 """
@@ -34,7 +35,9 @@ from .features import betti_curve, landscape, persistence_image, summary  # noqa
 from .significance import bootstrap_band  # noqa: E402
 from .cycles import h1_cycle, cycle  # noqa: E402
 from .cup import cup_products  # noqa: E402
+from .local import local_homology, LocalResult  # noqa: E402
 
 __all__ = ["analyze", "Result", "prepare", "default_params", "bottleneck", "wasserstein", "betti_curve", "landscape",
-           "persistence_image", "summary", "bootstrap_band", "h1_cycle", "cycle", "cup_products"]
+           "persistence_image", "summary", "bootstrap_band", "h1_cycle", "cycle", "cup_products",
+           "local_homology", "LocalResult"]
 __version__ = "1.0"

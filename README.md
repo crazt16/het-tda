@@ -47,6 +47,15 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   곱할 H1 막대 쌍은 H2 바코드로 미리 고릅니다: cup 상은 H2의 부분 모듈이라 그 막대 [b, d)마다 왼쪽 끝이 같고 d 이후까지 사는
   H2 막대가 있습니다(유도 매칭). 그래서 비용이 H1 막대 수의 제곱이 아니라 출력을 따라가고, 토러스 1만 2천 점(H1 막대 3365개)의
   cup 계산이 1.7초입니다. `analyze(..., keep_edges=True)`로 PH를 계산해 두면 그때 다듬은 변을 다시 써서 다듬기도 다시 하지 않습니다.
+- **국소 호몰로지 (점마다 모양)**: 점 x 근처가 몇 차원 다양체처럼 생겼는지, 분기·교차·꼭짓점 같은 특이점인지, 경계인지를
+  퍼시스턴스로 봅니다. 국소 호몰로지 H_*(X, X − x)는 k차원 다양체의 안쪽 점에서 차수 k에만 F 하나, 경계 점에서 0,
+  Y자 분기점에서 H1 = F², X자 교차점에서 H1 = F³, 평면을 뚫는 선의 교차점에서 (H1, H2) = (F², F)입니다.
+  공 B = {d(x, ·) ≤ s}와 바깥 껍질 A = {d ≥ r}의 상대 퍼시스턴트 호몰로지 H_*(VR_t(B), VR_t(A))를 구하는데, 새 꼭짓점 하나를
+  A의 점들과 값 0인 변으로 이은 flag 복합체가 VR_t(B) ∪ Cone(VR_t(A))라서 HET의 flag PH 한 번으로 정확히 나옵니다
+  (`hettda/local.py`). 상대 사슬의 생성원은 안쪽 점을 가진 단체뿐이라 s = 2r이면 충분하고(절단), 공통 안쪽 이웃이 없는
+  껍질 쪽 변도 빼고 계산합니다(결과는 같음). 창 [r/2, r] 동안 사는 막대 수를 차수별로 세어 점을 '1', '2'(다양체 차원),
+  'singular', 'boundary'로 나눕니다. 점마다 HET를 한 번 부르고 점들을 스레드로 나눠 계산합니다: 곡면 위 1만 2천 점에서
+  점 하나(공 안 약 850점)에 한 스레드로 13–23 ms, 두 스레드로 절반입니다.
 - **최고 차수는 숫자로 입력**합니다 (0–8). 차수가 높을수록 단체가 급격히 늘어 오래 걸립니다.
 - **유의성**: 데이터를 복원추출로 B번 다시 뽑아 원래 다이어그램과의 bottleneck 거리 분포를 구하고, (1−α) 분위수 c에 대해
   persistence > 2c 인 막대를 유의하다고 표시합니다.
@@ -63,8 +72,10 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     python -m hettda run examples/ring_edges.csv --graph-mode shortest
     python -m hettda run big.npy --maxdim 2 --threshold 0.08 --subsample none
     python -m hettda run examples/torus.csv --maxdim 2 --cup
+    python -m hettda run points.csv --local --local-centers 2000
 
-결과 폴더(`파일이름_tda/`)에 `diagram.csv`, `features.csv`, `summary.json`을 씁니다 (`--cup`이면 `cup.csv`도).
+결과 폴더(`파일이름_tda/`)에 `diagram.csv`, `features.csv`, `summary.json`을 씁니다 (`--cup`이면 `cup.csv`,
+`--local`이면 점마다 type, score, 차수별 막대 수를 적은 `local.csv`도).
 옵션은 `python -m hettda run -h`.
 
 ## 파이썬
@@ -78,6 +89,8 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     hettda.cycle(res, 1, 0)                                 # 가장 긴 H1 막대의 대표 사이클 (dim, 막대 번호)
     res = hettda.analyze(X, maxdim=2, keep_edges=True)      # keep_edges: cup_products가 다듬은 변을 다시 씀
     cp = hettda.cup_products(res)                           # cp['cup']: cup 바코드, cp['cup_factors']: 곱하는 H1 막대 둘
+    lh = hettda.local_homology(res)                         # 또는 X=점구름, D=거리행렬; centers=정수면 maxmin 표본 수
+    lh.types; lh.betti; lh.score                            # 점마다 '1'/'2'/'singular'/'boundary', 차수별 막대 수, 특이한 정도
     hettda.betti_curve(dgm, grid); hettda.landscape(dgm, grid, k=5); hettda.persistence_image(dgm, res=20)
 
 부트스트랩은 `hettda.pipeline.prepare` → `run_ph` → `hettda.bootstrap_band(prep, res, B=30)` 순서로 씁니다.
@@ -97,6 +110,11 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
 - **cup product**는 지금 F2 계수, H1 × H1 → H2 (cup-length 2)만 계산하고, 웹앱에는 아직 나오지 않습니다(파이썬·명령줄).
   계산 코드는 파이썬(numpy, scipy)입니다. `cup_products(res, min_persistence=...)`로 긴 막대끼리만 곱할 수도 있습니다(그때는
   그 막대들이 만드는 부분 모듈의 바코드). `method="reference"`는 모든 쌍을 곱하는 원래 방법으로, 대조용입니다.
+- **국소 호몰로지**는 반지름 r 하나의 스케일로 봅니다. 특이점에서 r 안쪽의 점도 특이점으로, 경계에서 2r 안쪽의 점은 경계로
+  나옵니다. 기본 r(k=8 이웃 거리의 95 백분위 × 4)은 곡선과 곡면에서, 점 간격 정도의 잡음까지 확인했습니다. 3차원 덩어리의
+  안쪽 점은 기본 설정에서 'boundary'로 나옵니다: VR 복합체가 3차원 표본을 메우려면 점 간격의 몇 배 스케일이 필요해, 상대
+  H3 막대가 창보다 늦게 태어납니다. 정육면체 안의 4만 점에서 `window=0.85`, `r=hettda.local.suggest_radius(X, factor=2)`로
+  안쪽 점 20개 중 15개가 '3'으로 나왔습니다. 웹앱에는 아직 나오지 않습니다(파이썬·명령줄).
 - 웹앱의 데이터와 결과는 서버 메모리에만 있습니다. 서버를 끄면 사라지므로 필요한 것은 내보내 두세요.
 
 ## 점검
@@ -104,12 +122,13 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     python tests/test_hettda.py
 
 정답이 알려진 모양(원, 두 원, 토러스, 구면, 주기 신호, 고리 그래프), bottleneck의 전수 대조, 모든 H1 막대의 대표 사이클,
+cup product, 국소 호몰로지(분기점·교차점·구면, 원뿔 없이 상대 사슬 복합체의 랭크로 센 베티수와 대조),
 파일 읽기, 웹 API(업로드·계산·취소·내보내기·비교)를 확인합니다.
 
 ## 구성
 
     het/        HET v55 엔진 (het.cpp, fph.cpp, hetpy.py, hetph.py) + cyc.cpp (대표 사이클)
-    hettda/     분석 코드 (pipeline, features, distances, significance, cycles, cup), 서버, 화면(static/)
+    hettda/     분석 코드 (pipeline, features, distances, significance, cycles, cup, local), 서버, 화면(static/)
                 cupbar/  H1 × H1 → H2 cup product 계산 (F2, 정확한 참조 구현)
     examples/   예제 파일
     tests/      점검 스크립트

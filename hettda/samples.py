@@ -48,6 +48,24 @@ def wedge(n=800, R=1.5, r0=0.8, noise=0.0, seed=0):
     return np.vstack([S, A, B]) + r.normal(0, noise, (n, 3))
 
 
+
+def branches(n=900, arms=3, noise=0.002, seed=0):
+    """원점에서 뻗은 길이 1인 선분 arms개 (3: Y자, 4: X자). 국소 호몰로지 예제: 원점은 H1 = F^(arms-1)인 특이점,
+    팔 위의 점은 1차원 다양체 점, 팔 끝은 경계 점."""
+    r = np.random.default_rng(seed)
+    a = 2 * np.pi * r.integers(0, arms, n) / arms
+    t = r.uniform(0, 1, n)
+    return np.c_[t * np.cos(a), t * np.sin(a)] + r.normal(0, noise, (n, 2))
+
+
+def plane_line(n=3000, seed=0):
+    """평면 조각 [-1,1]^2 x {0} 과 그것을 뚫는 선분 {0} x {0} x [-1,1]. 원점의 국소 호몰로지는 H1 = F^2, H2 = F."""
+    r = np.random.default_rng(seed)
+    m = int(n * 0.85)
+    P = r.uniform(-1, 1, (m, 2))
+    L = r.uniform(-1, 1, n - m)
+    return np.vstack([np.c_[P, 0 * P[:, 0]], np.c_[0 * L, 0 * L, L]])
+
 def blobs(n=300, seed=0):
     r = np.random.default_rng(seed)
     c = np.array([[0, 0], [4, 0], [2, 3.5]])
