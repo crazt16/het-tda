@@ -85,9 +85,11 @@ def orientability(res=None, X=None, d=None, k=None, gamma=0.0, threshold=None, b
       'w1'          : (t0, t_end): [t0, t_end)에서 w1 != 0 (방향을 줄 수 없음). t_end None: checked_until까지는
                       확인됨. 없으면 None
       'orientable'  : False (w1 != 0 구간이 있음) | True (w가 코사이클인 범위에서 [w] = 0) | None (budget 때문에
-                      t0까지의 삼각형을 다 확인하지 못함)
+                      t0까지의 삼각형을 다 확인하지 못했거나, 그래프가 이어지기도 전에 부호가 안 맞는 삼각형이 나옴:
+                      특이점이 섞였거나 d가 틀린 경우)
       'valid_until' : w가 코사이클인 범위의 끝 (세 변의 부호가 안 맞는 첫 삼각형의 값). 확인한 범위 안에서 못 찾으면 inf
       'checked_until': 삼각형을 확인한 스케일 (단체 후보가 budget을 넘으면 그 아래에서 멈춤)
+      'connected_at': 그래프가 마지막 연결 성분 수에 이르는 스케일 (최소 신장 나무의 가장 긴 변)
       'cycle'       : 방향이 뒤집히는 고리 (점 번호 순서), 'edges', 'quality' (국소 평면성, 작을수록 좋음), 't'
     k: local PCA 이웃 수 (기본 max(12, 4d)), gamma: 접공간 거리의 가중치 (0: 보통 VR), threshold: 스케일 상한."""
     t_start = time.perf_counter()
@@ -176,12 +178,21 @@ def orientability(res=None, X=None, d=None, k=None, gamma=0.0, threshold=None, b
         while prev[path[-1]] is not None:
             path.append(prev[path[-1]])
         cycle = path[::-1]
+    # the scale where the graph reaches its final components: a bad triangle before it means the frames
+    # already disagree at the sampling scale (a singular set, or the wrong d), so "orientable" would be vacuous
+    t_conn = 0.0
+    if len(val):
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import minimum_spanning_tree
+        T = minimum_spanning_tree(coo_matrix((val + 1e-12, (pairs[:, 0], pairs[:, 1])), shape=(n, n)).tocsr())
+        t_conn = float(T.data.max()) - 1e-12 if T.nnz else 0.0
     if w1 is not None:
         orient = False
     elif t0 is None or t_bad_v <= t0:
-        orient = True                 # [w] = 0 wherever w is a cocycle (within the range searched)
+        # [w] = 0 wherever w is a cocycle (within the range searched), if that range reaches past the sampling scale
+        orient = True if t_bad_v > t_conn else None
     else:
         orient = None                 # a conflict at t0, but the triangles up to t0 could not all be checked
     return {"dim": d, "w1": w1, "orientable": orient, "valid_until": t_bad_v, "checked_until": checked,
-            "cycle": cycle, "edges": int(len(val)), "quality": float(np.median(qual)),
+            "connected_at": t_conn, "cycle": cycle, "edges": int(len(val)), "quality": float(np.median(qual)),
             "t": time.perf_counter() - t_start}

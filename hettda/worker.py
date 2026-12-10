@@ -20,10 +20,15 @@ def main(inp, outp, prog):
             band = significance.bootstrap_band(job["prep"], job["res"], B=job["B"], alpha=job["alpha"], seed=job.get("seed", 0),
                                                progress=progress)
             out = {"ok": True, "band": band}
+        elif job["task"] == "structure":
+            from . import structure
+            out = {"ok": True, "tool": job["tool"], "result": structure.run(job["res"], job["tool"], job.get("opts"))}
         else:
             out = {"ok": False, "error": "unknown task"}
     except MemoryError:
         out = {"ok": False, "error": "메모리가 부족합니다. 스케일 상한을 낮추거나 표본을 줄여 보세요."}
+    except ImportError as e:
+        out = {"ok": False, "error": f"필요한 모듈을 불러오지 못했습니다: {e}"}
     except Exception as e:  # noqa: BLE001
         out = {"ok": False, "error": str(e) or e.__class__.__name__, "trace": traceback.format_exc()}
     with open(outp + ".tmp", "wb") as f:

@@ -106,7 +106,7 @@ async function refresh() {
   if (d) {
     const have = S.data[d.id];
     if (!have || have.rev !== d.rev) await loadCurrent();
-    else { Object.assign(have, { status: d.status, error: d.error, sig_status: d.sig_status, sig_error: d.sig_error, elapsed: d.elapsed, progress: d.progress }); renderRun(); renderSig(); }
+    else { Object.assign(have, { status: d.status, error: d.error, sig_status: d.sig_status, sig_error: d.sig_error, st_status: d.st_status, st_error: d.st_error, st_tool: d.st_tool, elapsed: d.elapsed, progress: d.progress }); renderRun(); renderSig(); if (S.tab === "struct") renderStruct(); }
   }
   renderShell();
 }
@@ -199,13 +199,14 @@ function renderAll() {
   renderTiles(); renderLegend(); fillDimSelects(); drawMain(); drawData(); drawBetti(); renderTable(); renderSig();
   if (S.tab === "vector") loadVector();
   if (S.tab === "compare") renderCmpPick();
+  if (S.tab === "struct") renderStruct();
   for (const a of $$("[data-export]")) a.href = `/api/export?id=${S.cur}&what=${a.dataset.export}&res=${$("#vecRes").value}`;
 }
 function renderRun() {
   const d = S.data[S.cur] || cur();
   if (!d) return;
   const running = d.status === "running";
-  $("#run").disabled = running || d.sig_status === "running";
+  $("#run").disabled = running || d.sig_status === "running" || d.st_status === "running";
   $("#cancel").hidden = !running;
   const r = d.result;
   $("#runState").textContent = running ? `계산 중… ${Math.round(d.elapsed || 0)}초`
@@ -539,7 +540,7 @@ function renderSig() {
   const d = S.data[S.cur];
   if (!d || !d.result) return;
   const running = d.sig_status === "running", r = d.result;
-  $("#sigRun").disabled = running || d.status === "running";
+  $("#sigRun").disabled = running || d.status === "running" || d.st_status === "running";
   $("#sigCancel").hidden = !running;
   $("#sigState").textContent = running ? `다시 뽑아 계산하는 중… ${d.progress ? `${d.progress[0]} / ${d.progress[1]}` : ""}` : d.sig_error ? "⚠ " + d.sig_error : "";
   const out = $("#sigOut");
@@ -548,6 +549,297 @@ function renderSig() {
     r.dgms.map((g, k) => `<tr style="cursor:default"><td>H${k}</td><td>${fmt(2 * r.sig.c[k])}</td><td>${num(r.sig.significant[k].reduce((a, b) => a + b, 0))}</td><td>${num(g.length)}</td></tr>`).join("") +
     `</tbody></table><p class="cap">반복 ${r.sig.B}회, α = ${r.sig.alpha}. persistence가 2c보다 긴 막대를 유의하다고 표시했습니다.</p>`;
 }
+
+// ---------- structure: 곱, cup-length, Steenrod, Massey, 국소 호몰로지, 방향성
+const TOOLS = [
+  { key: "cup", name: "cup 곱", desc: "H¹ 고리 둘을 곱해 H² 빈 공간이 생기는지 봅니다. 토러스는 생기고, 고리 둘 달린 구면(S² ∨ S¹ ∨ S¹)은 베티 수가 같아도 안 생깁니다.",
+    opts: [["min_persistence", "최소 지속", 0, "이보다 긴 H¹ 막대끼리만 곱합니다 (0: 전부, 정확)"]] },
+  { key: "cuplength", name: "cup-length", desc: "곱을 몇 번까지 이어 붙여도 0이 아닌지를 스케일 구간마다 잽니다. 토러스 2, 3차원 토러스 3, SO(3)는 스케일에 따라 1, 2, 3.",
+    opts: [["maxdeg", "최고 차수", 3, "곱이 떨어질 가장 높은 차수"], ["threshold", "스케일 상한", "", "비우면 PH와 같음"]] },
+  { key: "steenrod", name: "Steenrod Sqᵏ", desc: "Sq¹: H¹→H²가 0이 아니면 방향을 줄 수 없는 곡면(클라인 병, 사영평면)입니다. 베티 수로는 토러스와 클라인 병을 못 가립니다.",
+    opts: [["k", "k", 1, "Sqᵏ"], ["n", "n (Hⁿ에서)", 1, "Hⁿ → Hⁿ⁺ᵏ"], ["threshold", "스케일 상한", "", "비우면 PH와 같음. n+k ≥ 3이면 낮춰야 할 수 있음"]] },
+  { key: "massey", name: "삼중 Massey 곱", desc: "고리 셋이 둘씩은 곱이 0인데 셋이 함께 얽힌 경우를 찾습니다 (보로메오 고리 꼴). cup 곱이 못 보는 구조입니다.",
+    opts: [["min_persistence", "최소 지속", 0, "이보다 긴 H¹ 막대만 씁니다"], ["threshold", "스케일 상한", "", "비우면 PH와 같음"], ["max_alive", "동시 H¹ 상한", 14, "한 스케일에 살아 있는 H¹ 막대가 이보다 많으면 멈춥니다"]] },
+  { key: "local", name: "국소 호몰로지", desc: "점마다 둘레가 몇 차원 다양체처럼 생겼는지 봅니다. 갈라지는 곳, 두 판이 엇갈리는 곳(특이점), 경계를 찾습니다.", needs: "geom",
+    opts: [["r", "반지름 r", "", "비우면 자동 제안값"], ["eps", "스케일 eps", "", "비우면 r"], ["window", "창 (0–1)", 0.5, "창 [window·eps, eps] 내내 사는 막대만 셉니다"], ["centers", "중심점 수", "", "비우면 2000점 이하는 전부, 아니면 1000개"]] },
+  { key: "orientation", name: "방향성 (w1)", desc: "점구름이 곡면 같은 다양체일 때, 접틀을 따라 돌다 방향이 뒤집히는 고리를 찾습니다 (뫼비우스 띠, 클라인 병). 특이점이 섞이면 판정하지 않습니다.", needs: "points",
+    opts: [["d", "내재 차원 d", "", "비우면 국소 PCA로 추정"], ["gamma", "γ (접공간 가중)", 0, "0보다 크면 접공간이 많이 다른 점끼리 늦게 잇습니다"], ["threshold", "스케일 상한", "", "비우면 H1이 다 죽는 스케일까지"]] },
+];
+const sup = (n) => String(n).split("").map((ch) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+ch] || ch).join("");
+const TYPE_NAME = { "0": "고립점", "1": "곡선", "2": "곡면", "3": "3차원", boundary: "경계", singular: "특이점" };
+const typeName = (k) => TYPE_NAME[k] || `${k}차원`;
+const typeColor = (k) => (k === "singular" ? css("--bad") : k === "boundary" ? css("--h4") : dimColor(+k || 0));
+S.stTool = "cup"; S.stOpts = {};
+let stHit = [];
+
+function toolOk(t) {
+  const d = cur(), r = res();
+  if (!d || !r) return false;
+  const flag = d.kind === "graph" && r.used && r.used.graph_mode === "flag";
+  if (t.needs === "points") return d.kind === "points" || d.kind === "timeseries";
+  if (t.needs === "geom") return !flag;
+  return true;
+}
+function stVerdict(t, x) {
+  if (!x) return "";
+  const n = x.bars ? x.bars.length : 0, top = n ? ` · 가장 긴 막대 [${fmt(x.bars[0][0])}, ${fmt(x.bars[0][1])})` : "";
+  switch (t) {
+    case "cup": return n ? `0이 아닌 곱 막대 ${n}개${top}` : "곱이 모두 0 (H¹ 고리 둘이 면을 만들지 않음)";
+    case "cuplength": return `최대 cup-length ${x.max}`;
+    case "steenrod": return n ? `Sq${sup(x.k)}: H${sup(x.n)}→H${sup(x.n + x.k)} 막대 ${n}개${top}` : `Sq${sup(x.k)}: H${sup(x.n)}→H${sup(x.n + x.k)} = 0`;
+    case "massey": return n ? `Massey 곱 막대 ${n}개${top}` : "삼중 Massey 곱 없음";
+    case "local": return Object.entries(x.counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${typeName(k)} ${num(v)}`).join(" · ") + ` (r = ${fmt(x.r)})`;
+    case "orientation": return x.w1 ? `w1 ≠ 0: 스케일 ${fmt(x.w1[0])}부터 방향을 줄 수 없음` : x.orientable ? `w1 = 0: 스케일 ${fmt(x.valid_until === null ? x.checked_until : x.valid_until)}까지 방향을 줄 수 있음` : "판정 못 함 (특이점이 섞였거나 차원이 틀렸을 수 있음)";
+    default: return "";
+  }
+}
+function renderStruct() {
+  const d = S.data[S.cur], r = res();
+  if (!d || !r) return;
+  const st = r.structure || {}, running = d.st_status === "running";
+  const box = $("#stTools");
+  box.innerHTML = "";
+  for (const t of TOOLS) {
+    const b = document.createElement("button"), ok = toolOk(t);
+    b.setAttribute("role", "radio"); b.setAttribute("aria-checked", t.key === S.stTool);
+    b.disabled = !ok;
+    b.innerHTML = `<span class="nm"></span><span class="ds"></span>${st[t.key] ? `<span class="done">✓ ${stVerdict(t.key, st[t.key])}</span>` : ""}`;
+    $(".nm", b).textContent = t.name;
+    $(".ds", b).textContent = ok ? t.desc : t.desc + (t.needs === "points" ? " (점 좌표가 있는 데이터에서만)" : " (flag 그래프에서는 못 씀)");
+    b.onclick = () => { S.stTool = t.key; renderStruct(); };
+    box.append(b);
+  }
+  const t = TOOLS.find((x) => x.key === S.stTool), o = (S.stOpts[t.key] = S.stOpts[t.key] || {});
+  const opts = $("#stOpts");
+  if (opts.dataset.tool !== t.key) {   // 계산 중 새로 그릴 때 입력하던 칸을 지우지 않도록, 도구가 바뀔 때만 다시 만듭니다
+  opts.dataset.tool = t.key;
+  opts.innerHTML = "";
+  for (const [name, label, def, title] of t.opts) {
+    const l = document.createElement("label");
+    l.className = "field sm";
+    l.innerHTML = `<span></span><input type="number" step="any">`;
+    $("span", l).textContent = label;
+    const inp = $("input", l);
+    inp.value = o[name] !== undefined ? o[name] : def;
+    inp.placeholder = def === "" ? "자동" : "";
+    if (title) inp.title = title;
+    inp.oninput = () => { o[name] = inp.value; };
+    opts.append(l);
+  }
+  }
+  $("#stRun").disabled = running || d.status === "running" || d.sig_status === "running" || !toolOk(t);
+  $("#stCancel").hidden = !running;
+  const busy = running ? (TOOLS.find((x) => x.key === d.st_tool) || {}).name : null;
+  $("#stState").textContent = running ? `${busy} 계산 중… ${Math.round(d.elapsed || 0)}초` : d.st_error ? "⚠ " + d.st_error : "";
+  drawStruct();
+  const sum = $("#stSummary"), done = TOOLS.filter((x) => st[x.key]);
+  sum.innerHTML = done.length ? `<table><thead><tr><th>도구</th><th>결과</th><th>시간</th></tr></thead><tbody>${done.map((x) =>
+    `<tr data-k="${x.key}"><td>${x.name}</td><td>${stVerdict(x.key, st[x.key])}</td><td>${fmt(st[x.key].t)}초</td></tr>`).join("")}</tbody></table>`
+    : `<p class="hint">아직 계산한 도구가 없습니다. 위에서 도구를 고르고 계산을 누르세요.</p>`;
+  for (const tr of $$("tr[data-k]", sum)) tr.onclick = () => { S.stTool = tr.dataset.k; renderStruct(); };
+}
+function drawStruct() {
+  const r = res(), x = (r.structure || {})[S.stTool], t = TOOLS.find((q) => q.key === S.stTool);
+  $("#stTitle").textContent = t.name;
+  $("#stMeta").textContent = x ? `${fmt(x.t)}초` + (x.kept !== undefined ? ` · 변 ${num(x.edges)} → ${num(x.kept)}` : "") : "";
+  const side = $("#cvStructSide"), table = $("#stTable");
+  side.hidden = false; table.hidden = true; $("#stHint").textContent = ""; $("#stCap2").textContent = "";
+  stHit = [];
+  if (!x) {
+    const { c, w, h } = setup($("#cvStruct"));
+    c.fillStyle = css("--ink2"); c.textAlign = "center"; c.fillText("아직 계산하지 않았습니다.", w / 2, h / 2);
+    setup(side); $("#stCap").textContent = t.desc; $("#stTitle2").textContent = "자세히";
+    return;
+  }
+  const mx = x.threshold || r.cap, faint = (k) => ({ label: "H" + sup(k), bars: r.dgms[k] || [], col: dimColor(k), faint: true, missing: k >= r.dgms.length });
+  if (S.stTool === "cup") {
+    drawGroups($("#cvStruct"), [faint(2), { label: "H¹∪H¹", bars: x.bars, col: dimColor(2) }], mx);
+    $("#stCap").textContent = "흐린 막대는 H²(빈 공간), 진한 막대는 그 가운데 H¹ 고리 둘의 곱으로 생기는 부분입니다. 진한 막대가 있는 스케일에서는 고리 둘이 면을 이룹니다 (토러스형).";
+    barTable(x, (s) => `${s[0][0] === s[1][0] && s[0][1] === s[1][1] ? "a ∪ a" : "a ∪ b"}: [${fmt(s[0][0])}, ${fmt(s[0][1])}) × [${fmt(s[1][0])}, ${fmt(s[1][1])})`, "곱하는 두 H¹ 막대");
+  } else if (S.stTool === "steenrod") {
+    const N = x.n + x.k;
+    drawGroups($("#cvStruct"), [faint(N), { label: `Sq${sup(x.k)}`, bars: x.bars, col: dimColor(N) }], mx);
+    $("#stCap").textContent = `흐린 막대는 H${sup(N)}, 진한 막대는 Sq${sup(x.k)}: H${sup(x.n)} → H${sup(N)}의 상입니다.` + (x.k === 1 && x.n === 1 ? " 곡면에서 Sq¹ ≠ 0이면 방향을 줄 수 없습니다 (Wu 공식: Sq¹ = w1과의 곱)." : "")
+      + (N >= r.dgms.length ? ` PH를 최고 차수 ${N} 이상으로 계산하면 H${sup(N)} 막대도 함께 보입니다.` : "");
+    barTable(x, (s) => `H${sup(x.n)} 막대 [${fmt(s[0][0])}, ${fmt(s[0][1])})`, "Sq를 취한 막대");
+  } else if (S.stTool === "massey") {
+    drawGroups($("#cvStruct"), [faint(2), { label: "cup", bars: x.cup, col: dimColor(2), faint: true }, { label: "⟨a,b,c⟩", bars: x.bars, col: dimColor(2) }], mx);
+    $("#stCap").textContent = `흐린 막대는 H²와 cup 곱의 상, 진한 막대는 cup 곱으로 설명되지 않는 H² 부분 가운데 삼중 Massey 곱이 만드는 것입니다 (H¹ 막대 ${x.h1}개 사용).`;
+    barTable(x, null, null);
+  } else if (S.stTool === "cuplength") {
+    const groups = [];
+    for (const im of [...x.images].sort((a, b) => a.N - b.N || a.k - b.k)) groups.push({ label: `I${sup(im.k)}H${sup(im.N)}`, bars: im.bars, col: dimColor(im.N), faint: im.k === 1 });
+    drawGroups($("#cvStruct"), groups.filter((g) => g.bars.length || !g.faint), mx);
+    $("#stCap").textContent = "Iᵏ Hᴺ는 Hᴺ 가운데 곱 k개로 만들어지는 부분입니다 (I¹은 Hᴺ 자체, 흐리게). 가장 큰 k가 cup-length입니다.";
+    drawClMap(x);
+  } else if (S.stTool === "local") {
+    drawCounts($("#cvStruct"), x);
+    $("#stCap").textContent = `중심점 ${num(x.centers.length)}개의 판정입니다. 반지름 r = ${fmt(x.r)}, 창 [${fmt(x.window * x.eps)}, ${fmt(x.eps)}], 공 하나에 점 ${num(x.ball[0])}개(중앙값). 판정이 대부분 '경계'면 r이 표본 간격에 비해 작고, 대부분 '특이점'이면 너무 큽니다.`;
+    drawStructData(x);
+  } else if (S.stTool === "orientation") {
+    drawOrientAxis($("#cvStruct"), x, r);
+    $("#stCap").textContent = `내재 차원 d = ${x.dim}, 국소 평면성 ${fmt(x.quality)} (작을수록 좋음). w1 판정은 접틀 부호가 일관된(w가 코사이클인) 범위 안에서만 유효합니다.`;
+    drawStructData(x);
+  }
+}
+function drawGroups(cv, groups, mx) {
+  const { c, w, h } = setup(cv);
+  const L = 70, R = 18, T = 10, B = 34, gap = 12, ink2 = css("--ink2"), rule = css("--rule");
+  const X = (v) => L + (Math.min(v, mx) / mx) * (w - L - R);
+  c.strokeStyle = rule; c.fillStyle = ink2; c.lineWidth = 1;
+  for (const t of ticks(0, mx)) { c.beginPath(); c.moveTo(X(t), T); c.lineTo(X(t), h - B); c.stroke(); c.textAlign = "center"; c.fillText(fmt(t), X(t), h - B + 16); }
+  c.fillText("스케일", (L + w - R) / 2, h - 6);
+  // 흐린 참고 막대(Hⁿ 전체)는 조금만, 진한 결과 막대는 넉넉히
+  const per = Math.max(3, Math.floor((h - T - B - gap * (groups.length - 1)) / 2 / Math.max(groups.length, 1)));
+  const rows = groups.map((g) => Math.max(1, Math.min(g.bars.length, g.faint ? Math.min(per, 10) : per)));
+  const rowH = Math.max(1.6, Math.min(12, (h - T - B - gap * (groups.length - 1)) / Math.max(rows.reduce((a, b) => a + b, 0), 1)));
+  let y = T, cut = false;
+  groups.forEach((g, gi) => {
+    const n = rows[gi], th = Math.max(1.2, Math.min(rowH - 1, 6));
+    c.fillStyle = ink2; c.textAlign = "right"; c.fillText(g.label, L - 8, y + Math.min(n * rowH, 14));
+    if (!g.bars.length) { c.textAlign = "left"; c.fillText(g.missing ? "PH에서 이 차수를 계산하지 않음" : "없음", L + 4, y + Math.min(n * rowH, 14)); }
+    if (g.bars.length > n) cut = true;
+    for (let i = 0; i < Math.min(n, g.bars.length); i++) {
+      const [b, d] = g.bars[i], x1 = X(b), x2 = d === null ? w - R + 8 : Math.max(X(d), x1 + 1.5), yy = y + i * rowH + rowH / 2;
+      c.fillStyle = rgba(g.col, g.faint ? 0.3 : 0.95);
+      c.fillRect(x1, yy - th / 2, x2 - x1, th);
+      if (d === null) { c.beginPath(); c.moveTo(x2, yy - th / 2 - 2); c.lineTo(x2 + 6, yy); c.lineTo(x2, yy + th / 2 + 2); c.fill(); }
+      stHit.push({ x1, x2, y: yy, text: `${g.label} #${i + 1}\n[${fmt(b)}, ${fmt(d)})\npersistence ${d === null ? "∞" : fmt(d - b)}` });
+    }
+    y += n * rowH + gap;
+  });
+  if (cut) { c.fillStyle = ink2; c.textAlign = "right"; c.fillText("긴 막대만 그림", w - R, T + 10); }
+}
+function barTable(x, srcText, srcHead) {
+  $("#cvStructSide").hidden = true;
+  const tb = $("#stTable");
+  tb.hidden = false;
+  $("#stTitle2").textContent = "막대";
+  const lim = 200, rows = x.bars.slice(0, lim);
+  tb.innerHTML = rows.length ? `<table><thead><tr><th>#</th><th>birth</th><th>death</th><th>persistence</th>${srcHead ? `<th>${srcHead}</th>` : ""}</tr></thead><tbody>${rows.map(([b, d], i) =>
+    `<tr style="cursor:default"><td>${i + 1}</td><td>${fmt(b)}</td><td>${fmt(d)}</td><td>${d === null ? "∞" : fmt(d - b)}</td>${srcHead ? `<td>${x.sources && x.sources[i] ? srcText(x.sources[i]) : ""}</td>` : ""}</tr>`).join("")}</tbody></table>`
+    : `<p class="hint">막대가 없습니다.</p>`;
+  $("#stCap2").textContent = x.bars.length > lim ? `막대 ${num(x.bars.length)}개 중 긴 것 ${lim}개.` : "";
+}
+function drawClMap(x) {
+  $("#stTitle2").textContent = "구간마다 cup-length";
+  const cv = $("#cvStructSide"), { c, w, h } = setup(cv);
+  if (!x.cl) { c.fillStyle = css("--ink2"); c.textAlign = "center"; c.fillText("격자가 너무 커서 표를 만들지 않았습니다.", w / 2, h / 2); return; }
+  const g = x.grid, m = g.length, mx = g[m - 1] || 1, L = 52, R = 14, T = 10, B = 36, lo = css("--seq-lo"), hi = css("--seq-hi"), ink2 = css("--ink2");
+  const X = (v) => L + (v / mx) * (w - L - R), Y = (v) => h - B - (v / mx) * (h - T - B);
+  let top = 1;
+  for (const row of x.cl) for (const v of row) top = Math.max(top, v);
+  for (let a = 0; a < m; a++) for (let b = a; b < m; b++) {
+    const v = x.cl[a][b];
+    if (!v) continue;
+    const x1 = X(g[a]), x2 = X(a + 1 < m ? g[a + 1] : mx), y1 = Y(b + 1 < m ? g[b + 1] : mx), y2 = Y(g[b]);
+    c.fillStyle = mix(lo, hi, v / top);
+    c.fillRect(x1, Math.min(y1, y2) - 0.5, Math.max(x2 - x1, 1) + 0.5, Math.max(Math.abs(y2 - y1), 1) + 0.5);
+  }
+  c.strokeStyle = ink2; c.beginPath(); c.moveTo(X(0), Y(0)); c.lineTo(X(mx), Y(mx)); c.stroke();
+  c.fillStyle = ink2;
+  for (const t of ticks(0, mx)) { c.textAlign = "center"; c.fillText(fmt(t), X(t), h - B + 16); c.textAlign = "right"; c.fillText(fmt(t), L - 7, Y(t) + 4); }
+  c.textAlign = "center"; c.fillText("구간 시작 a", (L + w - R) / 2, h - 6);
+  c.save(); c.translate(13, (T + h - B) / 2); c.rotate(-Math.PI / 2); c.fillText("구간 끝 b", 0, 0); c.restore();
+  cv._cl = { X, Y, g, mx, L, R, T, B, w, h, x };
+  $("#stCap2").textContent = `칸 (a, b)의 색은 스케일 구간 [a, b] 내내 살아 있는 곱의 최대 길이입니다 (진할수록 큼, 최대 ${top}). 대각선 위 빈칸은 0입니다.`;
+}
+function drawCounts(cv, x) {
+  const { c, w, h } = setup(cv), ent = Object.entries(x.counts).sort((a, b) => b[1] - a[1]), ink2 = css("--ink2");
+  const L = 90, R = 100, T = 16, rowH = Math.min(34, (h - T - 20) / Math.max(ent.length, 1)), top = Math.max(1, ...ent.map((e) => e[1]));
+  ent.forEach(([k, v], i) => {
+    const y = T + i * rowH, bw = ((w - L - R) * v) / top;
+    c.fillStyle = typeColor(k); c.fillRect(L, y + 4, Math.max(bw, 1.5), rowH - 10);
+    c.fillStyle = ink2; c.textAlign = "right"; c.fillText(typeName(k), L - 8, y + rowH / 2 + 3);
+    c.textAlign = "left"; c.fillText(`${num(v)} (${Math.round((100 * v) / x.centers.length)}%)`, L + bw + 6, y + rowH / 2 + 3);
+  });
+}
+function drawOrientAxis(cv, x, r) {
+  const { c, w, h } = setup(cv), ink2 = css("--ink2"), rule = css("--rule");
+  const ends = [x.connected_at, x.valid_until, x.checked_until, x.w1 && x.w1[0], x.w1 && x.w1[1], x.threshold].filter((v) => v !== null && v !== undefined && isFinite(v));
+  const mx = Math.max(...ends, 1e-9) * 1.08, L = 20, R = 20, X = (v) => L + (Math.min(v, mx) / mx) * (w - L - R);
+  c.strokeStyle = rule; c.fillStyle = ink2; c.lineWidth = 1;
+  for (const t of ticks(0, mx)) { c.beginPath(); c.moveTo(X(t), 40); c.lineTo(X(t), h - 40); c.stroke(); c.textAlign = "center"; c.fillText(fmt(t), X(t), h - 24); }
+  c.fillText("스케일", w / 2, h - 6);
+  const band = (y, a, b, col, label) => {
+    const x2 = b === null || b === undefined || !isFinite(b) ? w - R : X(b);
+    c.fillStyle = rgba(col, 0.85); c.fillRect(X(a), y, Math.max(x2 - X(a), 2), 14);
+    c.fillStyle = css("--ink"); c.textAlign = "left"; c.fillText(label, L, y - 6);
+  };
+  band(60, 0, x.connected_at, css("--h0"), `그래프가 다 이어짐: ${fmt(x.connected_at)}`);
+  band(120, 0, x.valid_until, css("--good"), `접틀 부호가 일관된 범위 (w가 코사이클): ${x.valid_until === null ? "확인한 끝까지" : fmt(x.valid_until)}`);
+  if (x.w1) band(180, x.w1[0], x.w1[1], css("--bad"), `w1 ≠ 0 (방향 없음): [${fmt(x.w1[0])}, ${fmt(x.w1[1])})`);
+  else { c.fillStyle = css("--ink"); c.textAlign = "left"; c.fillText(x.orientable ? "w1 = 0: 확인한 범위에서 방향을 줄 수 있음" : "판정 못 함: 그래프가 이어지기 전에 접틀이 어긋남", L, 174); }
+  c.fillStyle = ink2; c.textAlign = "left"; c.fillText(`확인한 스케일: ${fmt(x.checked_until)}`, L, 240);
+}
+function drawStructData(x) {
+  const r = res(), cv = $("#cvStructSide"), { c, w, h } = setup(cv), ink2 = css("--ink2");
+  $("#stTitle2").textContent = "데이터 위에서";
+  if (!r.view.xyz) { c.fillStyle = ink2; c.textAlign = "center"; c.fillText("이 데이터는 그릴 좌표가 없습니다.", w / 2, h / 2); return; }
+  $("#stHint").textContent = r.view.dims === 3 ? "끌어서 돌리기" : "";
+  const Q = project(r), sc = (Math.min(w, h) / 2 - 16) / r.view._r, X = (q) => w / 2 + q[0] * sc, Y = (q) => h / 2 - q[1] * sc;
+  const n = Q.length, ps = n > 8000 ? 1.5 : n > 1500 ? 2.2 : 3;
+  if (x.tool === "local") {
+    const has = new Uint8Array(n);
+    for (const i of x.centers) has[i] = 1;
+    c.fillStyle = rgba(css("--ink"), 0.15);
+    for (let i = 0; i < n; i++) if (!has[i]) c.fillRect(X(Q[i]) - ps / 2, Y(Q[i]) - ps / 2, ps, ps);
+    const order = x.centers.map((p, j) => j).sort((a, b) => (x.types[a] === "singular") - (x.types[b] === "singular"));
+    const big = ps + (x.centers.length < n ? 1.5 : 0);
+    for (const j of order) { const q = Q[x.centers[j]]; c.fillStyle = typeColor(x.types[j]); c.fillRect(X(q) - big / 2, Y(q) - big / 2, big, big); }
+    $("#stCap2").innerHTML = Object.entries(x.counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="swatch" style="background:${typeColor(k)}"></span>${typeName(k)} ${num(v)}`).join(" &nbsp; ")
+      + (x.centers.length < n ? " &nbsp; (회색: 계산하지 않은 점)" : "");
+  } else {
+    c.fillStyle = rgba(css("--ink"), n > 3000 ? 0.3 : 0.45);
+    for (const q of Q) c.fillRect(X(q) - ps / 2, Y(q) - ps / 2, ps, ps);
+    if (x.cycle && x.cycle.length) {
+      const col = css("--bad"), P = x.cycle.map((i) => Q[i]);
+      c.lineJoin = "round"; c.lineCap = "round";
+      const path = () => { c.beginPath(); P.forEach((q, i) => (i ? c.lineTo(X(q), Y(q)) : c.moveTo(X(q), Y(q)))); c.closePath(); c.stroke(); };
+      c.strokeStyle = css("--surface"); c.lineWidth = 5; path();
+      c.strokeStyle = col; c.lineWidth = 2.5; path();
+      c.fillStyle = col;
+      for (const q of P) { c.beginPath(); c.arc(X(q), Y(q), 2.6, 0, 6.2832); c.fill(); }
+      $("#stCap2").textContent = `빨간 고리(점 ${x.cycle.length}개)를 따라 접틀을 옮기면 방향이 뒤집혀 돌아옵니다.`;
+    } else $("#stCap2").textContent = x.orientable ? "방향이 뒤집히는 고리를 찾지 못했습니다." : "";
+  }
+  if (r.view.note) { c.fillStyle = ink2; c.textAlign = "left"; c.fillText(r.view.note, 8, h - 8); }
+}
+$("#cvStruct").addEventListener("mousemove", (ev) => {
+  const b = ev.target.getBoundingClientRect(), x = ev.clientX - b.left, y = ev.clientY - b.top;
+  const p = stHit.find((q) => x >= q.x1 - 3 && x <= q.x2 + 3 && Math.abs(y - q.y) <= 5);
+  p ? showTip(ev, p.text) : hideTip();
+});
+$("#cvStruct").addEventListener("mouseleave", hideTip);
+$("#cvStructSide").addEventListener("mousemove", (ev) => {
+  const k = ev.target._cl;
+  if (S.stTool !== "cuplength" || !k) return;
+  const b = ev.target.getBoundingClientRect(), px = ev.clientX - b.left, py = ev.clientY - b.top;
+  const a = ((px - k.L) / (k.w - k.L - k.R)) * k.mx, e = ((k.h - k.B - py) / (k.h - k.T - k.B)) * k.mx;
+  if (a < 0 || e < 0 || a > k.mx || e > k.mx || a > e) return hideTip();
+  const ia = Math.max(0, k.g.findIndex((v, i) => i + 1 === k.g.length || k.g[i + 1] > a)), ib = Math.max(0, k.g.findIndex((v, i) => i + 1 === k.g.length || k.g[i + 1] > e));
+  showTip(ev, `구간 [${fmt(a)}, ${fmt(e)}]\ncup-length ${k.x.cl[ia][ib]}`);
+});
+$("#cvStructSide").addEventListener("mouseleave", hideTip);
+(function dragRotateStruct() {
+  const cv = $("#cvStructSide");
+  let last = null;
+  cv.addEventListener("pointerdown", (e) => { if (S.stTool !== "local" && S.stTool !== "orientation") return; last = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener("pointermove", (e) => {
+    if (!last || !res() || res().view.dims !== 3) return;
+    S.rot.yaw += (e.clientX - last[0]) * 0.01; S.rot.pitch = Math.max(-1.55, Math.min(1.55, S.rot.pitch + (e.clientY - last[1]) * 0.01));
+    last = [e.clientX, e.clientY]; drawStruct();
+  });
+  const up = () => { last = null; };
+  cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+})();
+$("#stRun").onclick = async () => {
+  const t = TOOLS.find((x) => x.key === S.stTool), o = S.stOpts[t.key] || {}, opts = {};
+  for (const [name, , def] of t.opts) { const v = o[name] !== undefined ? o[name] : def; if (v !== "" && v !== null && v !== undefined) opts[name] = +v; }
+  try { await post("/api/structure", { id: S.cur, tool: t.key, opts }); await refresh(); }
+  catch (e) { $("#stState").textContent = "⚠ " + e.message; }
+};
+$("#stCancel").onclick = () => post("/api/cancel", { id: S.cur }).then(refresh);
 
 // ---------- vectorization
 async function loadVector() {
@@ -677,7 +969,8 @@ for (const b of $$(".seg button")) b.onclick = () => { S.view = b.dataset.view; 
 for (const b of $$(".tabs button")) b.onclick = () => {
   S.tab = b.dataset.tab;
   $$(".tabs button").forEach((x) => x.setAttribute("aria-selected", x === b));
-  for (const t of ["explore", "vector", "compare"]) $("#tab-" + t).hidden = t !== S.tab;
+  for (const t of ["explore", "struct", "vector", "compare"]) $("#tab-" + t).hidden = t !== S.tab;
+  if (S.tab === "struct") renderStruct();
   if (S.tab === "vector") loadVector();
   if (S.tab === "compare") renderCmpPick();
   if (S.tab === "explore") { drawMain(); drawData(); drawBetti(); }
@@ -713,7 +1006,7 @@ $("#sample").onchange = async (e) => {
 };
 
 let rz = null;
-addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (res()) { drawMain(); drawData(); drawBetti(); if (S.tab === "vector") loadVector(); } }, 120); });
+addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (res()) { drawMain(); drawData(); drawBetti(); if (S.tab === "vector") loadVector(); if (S.tab === "struct") drawStruct(); } }, 120); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => res() && renderAll());
-setInterval(() => { if (S.list.some((d) => d.status === "running" || d.sig_status === "running")) refresh().catch(() => {}); }, 800);
+setInterval(() => { if (S.list.some((d) => d.status === "running" || d.sig_status === "running" || d.st_status === "running")) refresh().catch(() => {}); }, 800);
 refresh();

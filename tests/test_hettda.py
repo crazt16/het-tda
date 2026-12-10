@@ -478,6 +478,22 @@ check("orientability: Mobius band and Klein bottle have w1 != 0 (with the orient
       "torus do not", o_m["w1"] is not None and o_k["w1"] is not None and o_c["orientable"] is True and o_t["orientable"] is True
       and o_m["dim"] == 2 and len(o_m["cycle"]) > 10,
       f"Mobius w1 from {o_m['w1'][0]:.3g}, Klein from {o_k['w1'][0]:.3g}" if o_m["w1"] and o_k["w1"] else "")
+rng_x = np.random.default_rng(0)
+X_x = np.r_[np.c_[rng_x.uniform(-1, 1, (1500, 2)), np.zeros(1500)], np.c_[np.zeros(1500), rng_x.uniform(-1, 1, (1500, 2))]]
+o_x = hettda.orientability(X=X_x, d=2, threshold=0.3)
+check("orientability: two crossing planes (a singular line) give None, not 'orientable': the frames disagree before the "
+      "graph is connected", o_x["orientable"] is None and o_x["w1"] is None and o_x["valid_until"] < o_x["connected_at"],
+      f"first bad triangle {o_x['valid_until']:.3g}, connected at {o_x['connected_at']:.3g}")
+from hettda import structure  # noqa: E402
+r_pl = hettda.analyze(samples.plane_line(), maxdim=1)
+st_ = [structure.run(r_kb, "steenrod", {"k": 1, "n": 1}), structure.run(r_to, "cuplength", {}),
+       structure.run(r_kb, "orientation", {}), structure.run(r_pl, "local", {"centers": 80})]
+c_pl = {str(k): int(v) for k, v in hettda.local_homology(res=r_pl, centers=80).counts().items()}
+check("web app summaries (hettda.structure) are plain JSON and match the library: Klein Sq^1 bar, torus cup-length 2 "
+      "with its map, Klein w1, local types of the plane pierced by a line",
+      bool(json.dumps(st_, allow_nan=False)) and len(st_[0]["bars"]) == len(s_kb["sq"]) and st_[1]["max"] == 2
+      and st_[1]["cl"] is not None and max(map(max, st_[1]["cl"])) == 2 and st_[2]["w1"] is not None
+      and st_[3]["counts"] == c_pl and c_pl.get("2", 0) > 0 and len(st_[3]["types"]) == 80, st_[3]["counts"])
 lib_ = fk._clib()
 if lib_ is not None:
     u_, v_, w_ = hetpy.edges_points(np.ascontiguousarray(samples.klein_bottle(400), float), 1.4)
@@ -568,6 +584,10 @@ try:
     call("/api/significance", {"id": m["id"], "B": 5})
     d = wait(m["id"], "sig_status")
     check("api: significance", d["sig_status"] == "done" and len(d["result"]["sig"]["c"]) == 3, d.get("sig_error"))
+    call("/api/structure", {"id": m["id"], "tool": "cup", "opts": {}})
+    d = wait(m["id"], "st_status")
+    check("api: structure tool (cup product of the torus)", d["st_status"] == "done" and len(d["result"]["structure"]["cup"]["bars"]) >= 1,
+          d.get("st_error"))
     s2 = call("/api/sample", {"name": "circle"})
     call("/api/run", {"id": s2["id"], "params": {"maxdim": 2}})
     wait(s2["id"])

@@ -91,6 +91,7 @@
       <div id="results" hidden>
         <nav class="tabs" role="tablist">
           <button role="tab" data-tab="explore" aria-selected="true">탐색</button>
+          <button role="tab" data-tab="struct" aria-selected="false">구조</button>
           <button role="tab" data-tab="vector" aria-selected="false">벡터화 · 내보내기</button>
           <button role="tab" data-tab="compare" aria-selected="false">비교</button>
         </nav>
@@ -140,6 +141,37 @@
               <label class="field inline"><span>차수</span><select id="tblDim"></select></label></div>
             <div class="table-wrap"><table id="bars"><thead><tr><th>#</th><th>birth</th><th>death</th><th>persistence</th><th>유의</th></tr></thead><tbody></tbody></table></div>
             <p id="tblCap" class="cap"></p>
+          </div>
+        </section>
+
+        <section id="tab-struct" hidden>
+          <div class="card">
+            <div class="card-head"><h3>구멍 너머의 구조</h3></div>
+            <p class="body">구멍 수(베티 수)가 같아도 모양은 다를 수 있습니다. 토러스와 클라인 병은 F2 베티 수가 같습니다. 아래 도구는 코호몰로지의 곱셈 구조와 점 주변의 모양을 재서 그런 차이를 봅니다. 결과는 모두 탐색 탭과 같은 스케일 축 위의 막대로 나옵니다.</p>
+            <div id="stTools" class="tools" role="radiogroup" aria-label="도구"></div>
+            <div id="stOpts" class="row"></div>
+            <div class="row">
+              <button id="stRun" class="primary">계산</button>
+              <button id="stCancel" class="ghost" hidden>취소</button>
+              <span id="stState" class="meta" role="status"></span>
+            </div>
+          </div>
+          <div class="split">
+            <div class="card">
+              <div class="card-head"><h3 id="stTitle">결과</h3><span id="stMeta" class="meta"></span></div>
+              <div class="plot"><canvas id="cvStruct" height="360"></canvas></div>
+              <p id="stCap" class="cap"></p>
+            </div>
+            <div class="card">
+              <div class="card-head"><h3 id="stTitle2">자세히</h3><span id="stHint" class="meta"></span></div>
+              <div id="stSide" class="plot"><canvas id="cvStructSide" height="360"></canvas></div>
+              <div id="stTable" class="table-wrap" hidden></div>
+              <p id="stCap2" class="cap"></p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>계산한 것 모아 보기</h3></div>
+            <div id="stSummary"></div>
           </div>
         </section>
 

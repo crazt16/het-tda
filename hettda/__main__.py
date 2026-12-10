@@ -166,7 +166,12 @@ def main(argv=None):
         if orr["w1"] is not None:
             print(f"  w1 != 0 (방향 없음): 스케일 {orr['w1'][0]:.4g}부터, 고리 꼭짓점 {len(orr['cycle'])}개")
         else:
-            print(f"  w1: {'방향을 줄 수 있음' if orr['orientable'] else '판정 못 함'} (확인한 스케일 {orr['checked_until']:.4g}까지)")
+            if orr["orientable"]:
+                print(f"  w1 = 0 (방향을 줄 수 있음): w가 코사이클인 스케일 {orr['valid_until']:.4g}까지, "
+                      f"확인한 스케일 {orr['checked_until']:.4g}")
+            else:
+                print(f"  w1: 판정 못 함 (스케일 {orr['valid_until']:.4g}에서 접틀이 이미 어긋남, 그래프 연결 "
+                      f"{orr['connected_at']:.4g}; 특이점이 섞였거나 차원 추정이 틀렸을 수 있음)")
     if lh is not None:
         cnt = ", ".join(f"{k} {v}" for k, v in sorted(lh.counts().items(), key=lambda kv: -kv[1]))
         print(f"  국소 호몰로지: 점 {len(lh.centers)}개, r = {lh.r:.4g}, 창 [{lh.window * lh.eps:.4g}, {lh.eps:.4g}] -> {cnt} ({lh.t:.2f}초)")

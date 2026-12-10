@@ -38,7 +38,8 @@ class Store:
             p.update(params or {})
             self.items[i] = {"id": i, "name": name, "raw": raw, "params": p, "status": "new", "error": None, "job": None,
                              "res": None, "prep": None, "sig": None, "sig_status": None, "sig_error": None, "view": None,
-                             "cyc_edges": None, "rev": 0, "res_rev": 0}
+                             "cyc_edges": None, "rev": 0, "res_rev": 0,
+                             "struct": {}, "st_status": None, "st_error": None, "st_tool": None}
             self.order.append(i)
             return self.items[i]
 
@@ -49,7 +50,8 @@ S = Store()
 def _meta(d):
     raw = d["raw"]
     m = {"id": d["id"], "name": d["name"], "kind": raw["kind"], "n": int(raw["n"]), "status": d["status"], "error": d["error"],
-         "params": d["params"], "rev": d["rev"], "sig_status": d["sig_status"], "sig_error": d["sig_error"]}
+         "params": d["params"], "rev": d["rev"], "sig_status": d["sig_status"], "sig_error": d["sig_error"],
+         "st_status": d["st_status"], "st_error": d["st_error"], "st_tool": d["st_tool"]}
     if "A" in raw:
         m["cols"] = raw.get("cols") or [f"x{j + 1}" for j in range(raw["A"].shape[1])]
         m["shape"] = list(raw["A"].shape)
@@ -117,8 +119,15 @@ def _spawn(d, job, kind):
                     d["res"], d["prep"] = out["res"], out["prep"]
                     d["status"], d["error"] = "done", None
                     d["sig"], d["sig_status"], d["sig_error"], d["cyc_edges"], d["view"] = None, None, None, None, None
+                    d["struct"], d["st_status"], d["st_error"], d["st_tool"] = {}, None, None, None
                     d["elapsed"] = time.time() - j["t0"]
                     d["res_rev"] += 1
+            elif kind == "struct":
+                if msg:
+                    d["st_status"], d["st_error"] = (None if j["cancelled"] else "error"), (None if j["cancelled"] else msg)
+                else:
+                    d["struct"][out["tool"]] = out["result"]
+                    d["st_status"], d["st_error"] = "done", None
             else:
                 if msg:
                     d["sig_status"], d["sig_error"] = (None if j["cancelled"] else "error"), (None if j["cancelled"] else msg)
@@ -207,6 +216,7 @@ def _payload(d):
         sg = d["sig"]
         out["result"]["sig"] = {"c": sg["c"], "alpha": sg["alpha"], "B": sg["B"],
                                 "significant": [np.asarray(s).astype(int).tolist() for s in sg["significant"]]}
+    out["result"]["structure"] = d["struct"]
     return out
 
 
@@ -420,6 +430,22 @@ class H(BaseHTTPRequestHandler):
                     al = min(0.5, max(0.001, float(a.get("alpha", 0.05))))
                     d["sig_status"], d["sig_error"] = "running", None
                     _spawn(d, {"task": "sig", "prep": d["prep"], "res": d["res"], "B": B, "alpha": al}, "sig")
+                    d["rev"] += 1
+                    return self._send(200, _meta(d))
+            if u.path == "/api/structure":
+                from . import structure
+                with S.lock:
+                    d = _get(a["id"])
+                    if d["job"]:
+                        raise ValueError("이미 계산 중입니다.")
+                    if d["res"] is None:
+                        raise ValueError("먼저 계산하세요.")
+                    tool = str(a.get("tool"))
+                    if tool not in structure.TOOLS:
+                        raise ValueError("알 수 없는 도구입니다.")
+                    opts = {k: v for k, v in (a.get("opts") or {}).items() if isinstance(v, (int, float, str)) or v is None}
+                    d["st_status"], d["st_error"], d["st_tool"] = "running", None, tool
+                    _spawn(d, {"task": "structure", "res": d["res"], "tool": tool, "opts": opts}, "struct")
                     d["rev"] += 1
                     return self._send(200, _meta(d))
             if u.path == "/api/cancel":
