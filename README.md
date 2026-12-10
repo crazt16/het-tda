@@ -54,6 +54,21 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   아닙니다. 코체인 공식은 Medina-Mardones의 cup-i 곱, 상의 바코드는 cup과 같은 방법(원소 순서대로 이분 탐색)으로 구하고,
   HET로 다듬은 필트레이션(H0..H_(n+k) 보존)에서 계산합니다(`hettda/steenrod.py`, `hettda/cupbar/steenrod.py`,
   `hettda/cupbar/flagk.py`). 클라인 병 3000점(maxmin 2699점)에서 PH 1.3초 뒤 Sq^1 0.6초입니다.
+- **cup-length (k겹 cup product)**: 모든 차수의 곱 H^p ⌣ H^q → H^(p+q)와 k겹 곱이 H^N 안에서 생성하는 부분 모듈 I^k_N의
+  바코드, 그리고 퍼시스턴트 cup-length 함수 cl(a, b) = im(H*(K_b) → H*(K_a)) 환의 cup-length (Contessoto 외)를 구합니다.
+  cl(a, b) ≥ k 는 [a, b]를 덮는 I^k 막대가 있다는 뜻이라 바코드에서 바로 나옵니다. 3-토러스 3, 토러스 2, S^2 ∨ S^1 ∨ S^1 1,
+  SO(3) = RP^3 은 x^3 ≠ 0 이라 3입니다(800점, 0.1초). 곱할 쌍은 cup과 같이 HET의 H^N 바코드로 미리 고릅니다.
+- **삼중 Massey 곱**: cup product가 0인 곳의 다음 층입니다(보로메오 고리처럼 둘씩은 안 엮였는데 셋이 엮인 구조). 스케일마다
+  V = ker(μ⊗1) ∩ ker(1⊗μ) ⊂ H^1⊗H^1⊗H^1 에서 Q = H^2/(cup 상)으로 가는 Massey 사상이 잘 정의되고, 그 상 M이 Q의 퍼시스턴스
+  부분 모듈이라 바코드를 구합니다. 세 원의 한 점 합에 [[x, y], z]를 따라 원판을 붙인 복합체는 베티수 (1, 3, 1)에 cup
+  product가 모두 0이지만 Massey 막대가 하나 있고, [x, y]를 따라 붙이면 cup 막대만 생깁니다. Massey 사상을 모든 텐서 위의
+  선형 사상으로 쓰고(축약 기록으로 δx = a⌣b 를 품) Q가 0인 스케일은 건너뛰어, 이런 복합체에서 0.05초 안에 끝납니다.
+- **방향성 (Stiefel–Whitney w1)**: 점마다 local PCA 접공간을 구하고 변마다 두 기저의 전이 행렬식 부호로 w를 만듭니다.
+  w가 코사이클인 스케일에서 [w] ≠ 0 이면 방향을 줄 수 없습니다. 뫼비우스 띠, 클라인 병, RP^2 는 w1 ≠ 0, 원기둥, 토러스, 구면은
+  0입니다. 뫼비우스 띠는 H^2 = 0 이라 Sq^1로는 안 보이지만 여기서는 보입니다. 방향이 뒤집히는 고리도 돌려 줍니다.
+- **코체인 엔진 (C++)**: Steenrod, cup-length, Massey가 쓰는 모든 차수의 코경계 축약을 `het/coch.cpp`(libhetcyc)로 옮겼습니다.
+  파이썬 판과 쌍, 축약된 열, 기록이 모두 같고 20~26배 빠릅니다. 추가 축약도 힙으로 바꿔 SO(3) 800점의 Sq^1이 4.9초에서
+  1.9초가 됐습니다.
 - **국소 호몰로지 (점마다 모양)**: 점 x 근처가 몇 차원 다양체처럼 생겼는지, 분기·교차·꼭짓점 같은 특이점인지, 경계인지를
   퍼시스턴스로 봅니다. 국소 호몰로지 H_*(X, X − x)는 k차원 다양체의 안쪽 점에서 차수 k에만 F 하나, 경계 점에서 0,
   Y자 분기점에서 H1 = F², X자 교차점에서 H1 = F³, 평면을 뚫는 선의 교차점에서 (H1, H2) = (F², F)입니다.
@@ -81,9 +96,13 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     python -m hettda run examples/torus.csv --maxdim 2 --cup
     python -m hettda run points.csv --local --local-centers 2000
     python -m hettda run klein.csv --maxdim 2 --steenrod 1 1     # Sq^1 : H^1 -> H^2
+    python -m hettda run t3.csv --maxdim 3 --threshold 1.6 --cup-length 3
+    python -m hettda run data.csv --maxdim 2 --massey --massey-min 0.2
+    python -m hettda run mobius.csv --orientation
 
 결과 폴더(`파일이름_tda/`)에 `diagram.csv`, `features.csv`, `summary.json`을 씁니다 (`--cup`이면 `cup.csv`,
-`--local`이면 점마다 type, score, 차수별 막대 수를 적은 `local.csv`, `--steenrod K N`이면 `steenrod.csv`도).
+`--local`이면 점마다 type, score, 차수별 막대 수를 적은 `local.csv`, `--steenrod K N`이면 `steenrod.csv`,
+`--cup-length D`이면 `cuplength.csv`, `--massey`면 `massey.csv`도. `--orientation`은 summary.json에 적습니다).
 옵션은 `python -m hettda run -h`.
 
 ## 파이썬
@@ -103,6 +122,9 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     from hettda import samples
     E = samples.rp2_flag(1)                                 # RP^2의 현수 (flag 복합체의 변 목록)
     hettda.steenrod_squares(hettda.analyze(E, kind="graph", graph_mode="flag", maxdim=3), k=1, n=2)
+    cl = hettda.cup_length(res, maxdeg=3)                   # cl['images'][k][N]: I^k_N 바코드, cl['cup_length'](a, b), cl['max']
+    hettda.massey_products(res, min_persistence=0.2)["massey"]   # 삼중 Massey 곱의 바코드
+    o = hettda.orientability(res)                           # o['w1'] = (t0, t_end), o['orientable'], o['cycle']
     hettda.betti_curve(dgm, grid); hettda.landscape(dgm, grid, k=5); hettda.persistence_image(dgm, res=20)
 
 부트스트랩은 `hettda.pipeline.prepare` → `run_ph` → `hettda.bootstrap_band(prep, res, B=30)` 순서로 씁니다.
@@ -119,7 +141,8 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   좌표가 없는 데이터가 3000점을 넘으면 데이터 그림은 생략합니다.
 - 막대가 3000개(Wasserstein은 1500개)를 넘는 다이어그램의 거리는 긴 막대만으로 계산하고, 그때의 오차 상한을 함께 표시합니다.
 - 최단경로 모드는 꼭짓점 6000개까지입니다.
-- **cup product**는 지금 F2 계수, H1 × H1 → H2 (cup-length 2)만 계산하고, 웹앱에는 아직 나오지 않습니다(파이썬·명령줄).
+- **cup product** (`cup_products`)는 F2 계수, H1 × H1 → H2만 계산합니다(모든 차수와 k겹 곱은 `cup_length`). 이 문단의
+  모듈들(cup, Steenrod, cup-length, Massey, 방향성, 국소 호몰로지)은 웹앱에는 아직 나오지 않습니다(파이썬·명령줄).
   계산 코드는 파이썬(numpy, scipy)입니다. `cup_products(res, min_persistence=...)`로 긴 막대끼리만 곱할 수도 있습니다(그때는
   그 막대들이 만드는 부분 모듈의 바코드). `method="reference"`는 모든 쌍을 곱하는 원래 방법으로, 대조용입니다.
 - **Steenrod square**는 F2 계수만 다룹니다. n + k ≥ 3이면 사면체 이상을 파이썬(numpy)에서 나열하므로, 다듬은 뒤에도 단체가
@@ -127,6 +150,11 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   낮추세요: 다듬기가 훨씬 많이 지워 SO(3) 800점의 Sq^1 : H^2 → H^3 이 상한 2.2까지 0.07초였습니다. 그 스케일에서 살아 있는
   막대는 inf로 나옵니다. Sq^2 이상(k ≥ 2, 제곱이 아닌 것)은 공식과 코체인 수준 성질만 무작위 복합체에서 확인했고, 0이 아닌
   예(예: ΣCP^2)로는 확인하지 않았습니다. 웹앱에는 아직 나오지 않습니다(파이썬·명령줄).
+- **cup-length**는 maxdeg 차원까지의 단체를 나열합니다(Steenrod와 같은 상한). **Massey 곱**은 1차 클래스 셋의 삼중 곱만
+  다루고, 한 스케일에 살아 있는 H1 막대가 max_alive(기본 14)를 넘으면 멈춥니다: 그때 `min_persistence`를 올리세요(그러면
+  그 막대들이 만드는 부분의 Massey 상). 정확성은 원뿔로 막대를 끝낸 복합체들에서 모든 단계의 F2 행렬 계산과 대조했습니다.
+- **방향성**은 local PCA에 기댑니다: 표본이 다양체를 덮을 만큼 조밀해야 하고, 내재 차원(`d=`)과 이웃 수(`k=`)를 줄 수 있습니다.
+  w가 코사이클인지 확인하려고 삼각형을 늘려 가며 보는데, 단체가 많아지면 거기서 멈추고 `checked_until`로 알려 줍니다.
 - **국소 호몰로지**는 반지름 r 하나의 스케일로 봅니다. 특이점에서 r 안쪽의 점도 특이점으로, 경계에서 2r 안쪽의 점은 경계로
   나옵니다. 기본 r(k=8 이웃 거리의 95 백분위 × 4)은 곡선과 곡면에서, 점 간격 정도의 잡음까지 확인했습니다. 3차원 덩어리의
   안쪽 점은 기본 설정에서 'boundary'로 나옵니다: VR 복합체가 3차원 표본을 메우려면 점 간격의 몇 배 스케일이 필요해, 상대
@@ -140,13 +168,16 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
 
 정답이 알려진 모양(원, 두 원, 토러스, 구면, 주기 신호, 고리 그래프), bottleneck의 전수 대조, 모든 H1 막대의 대표 사이클,
 cup product, Steenrod square(토러스·클라인 병, RP^2와 그 현수들, 모든 단계에서 F2 행렬 계산과 대조),
+cup-length(3-토러스, SO(3)), Massey 곱([[x,y],z] 복합체, 끝나는 막대), 방향성(뫼비우스 띠·원기둥, 클라인 병·토러스),
+C++ 코경계 축약 = 파이썬 축약,
 국소 호몰로지(분기점·교차점·구면, 원뿔 없이 상대 사슬 복합체의 랭크로 센 베티수와 대조),
 파일 읽기, 웹 API(업로드·계산·취소·내보내기·비교)를 확인합니다.
 
 ## 구성
 
-    het/        HET v55 엔진 (het.cpp, fph.cpp, hetpy.py, hetph.py) + cyc.cpp (대표 사이클)
-    hettda/     분석 코드 (pipeline, features, distances, significance, cycles, cup, steenrod, local), 서버, 화면(static/)
-                cupbar/  cup product (H1 × H1 → H2), 모든 차수의 flag 코호몰로지와 Steenrod square (F2, 정확)
+    het/        HET v55 엔진 (het.cpp, fph.cpp, hetpy.py, hetph.py) + cyc.cpp (대표 사이클), coch.cpp (코경계 축약)
+    hettda/     분석 코드 (pipeline, features, distances, significance, cycles, cup, steenrod, cuplength, massey,
+                orientation, local), 서버, 화면(static/)
+                cupbar/  모든 차수의 flag 코호몰로지, cup product와 k겹 곱, Steenrod square, Massey 곱 (F2, 정확)
     examples/   예제 파일
     tests/      점검 스크립트

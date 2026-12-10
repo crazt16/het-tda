@@ -36,6 +36,10 @@ def main(argv=None):
     r.add_argument("--steenrod", type=int, nargs=2, metavar=("K", "N"),
                    help="Steenrod square Sq^K : H^N -> H^(N+K) 의 상 바코드 (steenrod.csv). 예: --steenrod 1 1")
     r.add_argument("--steenrod-threshold", type=float, help="Steenrod 계산의 스케일 상한 (기본: 전체)")
+    r.add_argument("--cup-length", type=int, metavar="MAXDEG", help="k겹 cup product와 cup-length (차수 MAXDEG까지; cuplength.csv)")
+    r.add_argument("--massey", action="store_true", help="삼중 Massey 곱의 바코드 (massey.csv)")
+    r.add_argument("--massey-min", type=float, default=0.0, help="Massey 계산에 쓸 H1 막대의 최소 길이")
+    r.add_argument("--orientation", action="store_true", help="접다발의 w1 (방향성) 판정 (점구름만)")
     r.add_argument("--threads", type=int, default=0)
     r.add_argument("--out", default=None, help="결과 폴더 (기본: 파일이름_tda)")
     a = ap.parse_args(argv)
@@ -52,7 +56,7 @@ def main(argv=None):
     prm = {"maxdim": a.maxdim, "threshold": a.threshold, "threshold_quantile": a.quantile, "normalize": a.normalize,
            "subsample": a.subsample, "subsample_size": a.size, "embed_dim": a.embed_dim, "delay": a.delay, "stride": a.stride,
            "graph_mode": a.graph_mode if raw["kind"] == "graph" else None, "threads": a.threads,
-           "keep_edges": bool(a.cup or a.steenrod)}
+           "keep_edges": bool(a.cup or a.steenrod or a.cup_length or a.massey)}
     prep = pipeline.prepare(raw, prm)
     res = pipeline.run_ph(prep)
     band = significance.bootstrap_band(prep, res, B=a.bootstrap, alpha=a.alpha) if a.bootstrap > 0 else None
@@ -95,6 +99,33 @@ def main(argv=None):
         summ["steenrod"] = {"k": k_, "n": n_, "bars": int(len(st["sq"])),
                             "max_persistence": float(max((e - b for b, e in st["sq"]), default=0.0)),
                             "edges": st["edges"], "kept": st["kept"], "simplices": st["simplices"], "t": st["t"]}
+    clr = msr = orr = None
+    if a.cup_length:
+        from .cuplength import cup_length
+        clr = cup_length(res, maxdeg=a.cup_length, threads=a.threads)
+        with open(os.path.join(out, "cuplength.csv"), "w", encoding="utf-8") as f:
+            f.write("k,degree,birth,death,persistence\n")
+            for k_, byN in sorted(clr["images"].items()):
+                if k_ < 2:
+                    continue
+                for N_, B in sorted(byN.items()):
+                    for b, e in B:
+                        f.write(f"{k_},{N_},{float(b)!r},{float(e)!r},{float(e - b)!r}\n")
+        summ["cup_length"] = {"maxdeg": a.cup_length, "max": clr["max"], "simplices": clr["simplices"], "t": clr["t"]}
+    if a.massey:
+        from .massey import massey_products
+        msr = massey_products(res, min_persistence=a.massey_min, threads=a.threads)
+        with open(os.path.join(out, "massey.csv"), "w", encoding="utf-8") as f:
+            f.write("birth,death,persistence\n")
+            for b, e in msr["massey"]:
+                f.write(f"{float(b)!r},{float(e)!r},{float(e - b)!r}\n")
+        summ["massey"] = {"bars": int(len(msr["massey"])), "cup_bars": int(len(msr["cup"])), "h1_used": int(len(msr["h1"])),
+                          "t": msr["t"]}
+    if a.orientation:
+        from .orientation import orientability
+        orr = orientability(res)
+        summ["orientation"] = {k_: (v_ if not isinstance(v_, float) or np.isfinite(v_) else None)
+                               for k_, v_ in orr.items() if k_ != "cycle"}
     lh = None
     if a.local:
         from .local import local_homology
@@ -126,6 +157,16 @@ def main(argv=None):
         top = ", ".join(f"[{b:.4g}, {e:.4g})" for b, e in st["sq"][:3])
         print(f"  Sq^{a.steenrod[0]} : H^{a.steenrod[1]} -> H^{sum(a.steenrod)}: 막대 {len(st['sq'])}개 {top} "
               f"(변 {st['edges']} -> {st['kept']}개, 단체 {st['simplices']}, {st['t']:.2f}초)")
+    if clr is not None:
+        print(f"  cup-length (차수 {a.cup_length}까지): 최대 {clr['max']} (단체 {clr['simplices']}, {clr['t']:.2f}초)")
+    if msr is not None:
+        top = ", ".join(f"[{b:.4g}, {e:.4g})" for b, e in msr["massey"][:3])
+        print(f"  삼중 Massey 곱: 막대 {len(msr['massey'])}개 {top} (H1 막대 {len(msr['h1'])}개 사용, {msr['t']:.2f}초)")
+    if orr is not None:
+        if orr["w1"] is not None:
+            print(f"  w1 != 0 (방향 없음): 스케일 {orr['w1'][0]:.4g}부터, 고리 꼭짓점 {len(orr['cycle'])}개")
+        else:
+            print(f"  w1: {'방향을 줄 수 있음' if orr['orientable'] else '판정 못 함'} (확인한 스케일 {orr['checked_until']:.4g}까지)")
     if lh is not None:
         cnt = ", ".join(f"{k} {v}" for k, v in sorted(lh.counts().items(), key=lambda kv: -kv[1]))
         print(f"  국소 호몰로지: 점 {len(lh.centers)}개, r = {lh.r:.4g}, 창 [{lh.window * lh.eps:.4g}, {lh.eps:.4g}] -> {cnt} ({lh.t:.2f}초)")

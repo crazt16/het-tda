@@ -22,7 +22,7 @@ from itertools import combinations
 
 import numpy as np
 
-from .flagk import FlagK, persistent_cohomology_k
+from .flagk import FlagK, persistent_cohomology_k, reduce_heap
 
 
 def sq_terms(n, k):
@@ -88,23 +88,11 @@ class ImageEngine:
         return F.upto(self.N - 1, F.v[self.N][q]), q + 1
 
     def reduce(self, vec, E, T, extra):
-        owner, R = self.owner, self.R
-        while vec:
-            p = min(vec)
-            k = owner.get(p)
-            if k is not None and k < E:
-                r = R[p]
-                vec.symmetric_difference_update(r[:int(np.searchsorted(r, T))].tolist())
-                continue
-            x = extra.get(p)
-            if x is None:
-                return vec
-            vec ^= x
-        return vec
+        return reduce_heap(vec, E, T, self.owner, self.R, extra)[0]
 
     @staticmethod
     def restrict(vec, T):
-        return set(vec[:np.searchsorted(vec, T)].tolist())
+        return vec[:np.searchsorted(vec, T)]
 
     @staticmethod
     def first_true(lo, hi, pred):
@@ -132,7 +120,7 @@ class ImageEngine:
                     if f[0] <= q:
                         y = self.reduce(self.restrict(f[2], T), E, T, extra)
                         if y:
-                            extra[min(y)] = y
+                            extra[y[0]] = y
                 return bool(self.reduce(self.restrict(vec, T), E, T, extra))
             if not indep(top - 1):
                 continue

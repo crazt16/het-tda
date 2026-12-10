@@ -29,7 +29,7 @@ jobs:
           F="-O3 -std=c++17 -pthread -shared -static -static-libgcc -static-libstdc++"
           g++ $F -march=x86-64-v3 -o libhet_v3.dll het.cpp fph.cpp
           g++ $F -march=x86-64-v2 -o libhet_v2.dll het.cpp fph.cpp
-          g++ $F -march=x86-64-v2 -o libhetcyc.dll cyc.cpp
+          g++ $F -march=x86-64-v2 -o libhetcyc.dll cyc.cpp coch.cpp
           ls -la *.dll
 
       - uses: actions/setup-python@v5

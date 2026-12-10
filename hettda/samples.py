@@ -104,6 +104,83 @@ def s2_wedge_s3_flag():
         return [(vs[i], vs[j]) for i in range(2 * d) for j in range(i + 1, 2 * d) if j != i + d]
     return np.array(cross(3, 1) + cross(4, 6), dtype=np.int64)
 
+
+def mobius(n=1500, width=0.4, noise=0.0, seed=0):
+    """R^3 안의 뫼비우스 띠 (반지름 1, 폭 2 x width). 방향을 줄 수 없습니다 (w1 != 0). H^2 = 0 이라 Sq^1로는 안 보입니다."""
+    r = np.random.default_rng(seed)
+    u, s = r.uniform(0, 2 * np.pi, n), r.uniform(-width, width, n)
+    X = np.c_[(1 + s * np.cos(u / 2)) * np.cos(u), (1 + s * np.cos(u / 2)) * np.sin(u), s * np.sin(u / 2)]
+    return X + r.normal(0, noise, X.shape)
+
+
+def cylinder(n=1500, width=0.4, noise=0.0, seed=0):
+    """R^3 안의 원기둥 (뫼비우스 띠와 호모토피 동치, 방향을 줄 수 있음)."""
+    r = np.random.default_rng(seed)
+    u, s = r.uniform(0, 2 * np.pi, n), r.uniform(-width, width, n)
+    X = np.c_[np.cos(u), np.sin(u), s]
+    return X + r.normal(0, noise, X.shape)
+
+
+def rp2_veronese(n=2000, seed=0):
+    """Veronese 사상 (x, y, z) -> (x^2, y^2, z^2, sqrt2 xy, sqrt2 xz, sqrt2 yz) 로 R^6 에 놓인 RP^2 (방향 없음)."""
+    r = np.random.default_rng(seed)
+    S = r.normal(size=(n, 3))
+    S /= np.linalg.norm(S, axis=1, keepdims=True)
+    x, y, z = S.T
+    return np.c_[x * x, y * y, z * z, np.sqrt(2) * x * y, np.sqrt(2) * x * z, np.sqrt(2) * y * z]
+
+
+def torus3_flag(m=4):
+    """3-토러스 (Z_m^3 의 Freudenthal 삼각분할, m >= 4, flag 복합체)의 변 목록 (k, 2). cup-length 3 (a u b u c != 0)."""
+    from itertools import product
+    V = list(product(range(m), repeat=3))
+    idx = {v: i for i, v in enumerate(V)}
+    E = set()
+    for v in V:
+        for S in product((0, 1), repeat=3):
+            if any(S):
+                u = tuple((a + b) % m for a, b in zip(v, S))
+                E.add((min(idx[v], idx[u]), max(idx[v], idx[u])))
+    return np.array(sorted(E), dtype=np.int64)
+
+
+def word_complex_flag(word="[[x,y],z]", L=4):
+    """세 원(각 L개 변)의 한 점 합에 원판을 붙인 2-복합체의 flag 삼각분할, 변 목록 (k, 2).
+    word: '[[x,y],z]' (cup product 모두 0, 삼중 Massey 곱 != 0), '[x,y]' (cup product != 0), 'S2' (원판 대신 구면을
+    한 점에 붙임: 베티수는 같고 cup, Massey 모두 0), '' (원판 없음). 원판은 경계 고리 + 안쪽 고리 + 중심으로 나눕니다."""
+    words = {"[[x,y],z]": [(0, 1), (1, 1), (0, -1), (1, -1), (2, 1), (1, 1), (0, 1), (1, -1), (0, -1), (2, -1)],
+             "[x,y]": [(0, 1), (1, 1), (0, -1), (1, -1)], "": [], "S2": []}
+    wd = words[word]
+
+    def circ(g, k):
+        return 0 if k % L == 0 else 1 + g * (L - 1) + (k - 1)
+    nv = 1 + 3 * (L - 1)
+    E = {(min(circ(g, k), circ(g, k + 1)), max(circ(g, k), circ(g, k + 1))) for g in range(3) for k in range(L)}
+    if wd:
+        bnd = []
+        for g, sgn in wd:
+            bnd += [circ(g, k) for k in range(L)] if sgn > 0 else [circ(g, L - k) for k in range(L)]
+        Nb = len(bnd)
+        centre = nv + Nb
+        for i in range(Nb):
+            u, u1 = nv + i, nv + (i + 1) % Nb
+            for a, b in ((u, bnd[i]), (u, bnd[(i + 1) % Nb]), (u, u1), (u, centre)):
+                E.add((min(a, b), max(a, b)))
+    if word == "S2":          # octahedron boundary through vertex 0
+        oc = [0] + list(range(nv, nv + 5))
+        E |= {(min(oc[i], oc[j]), max(oc[i], oc[j])) for i in range(6) for j in range(i + 1, 6) if j != i + 3}
+    return np.array(sorted(E), dtype=np.int64)
+
+
+def so3(n=800, seed=0):
+    """SO(3) = RP^3: 무작위 회전 행렬 n개를 R^9 의 점으로. F2 코호몰로지 환 F2[x]/x^4 (cup-length 3, x^2 = Sq^1 x != 0)."""
+    q = np.random.default_rng(seed).normal(size=(n, 4))
+    q /= np.linalg.norm(q, axis=1, keepdims=True)
+    w, x, y, z = q.T
+    return np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 2 * (x * y + z * w),
+                     1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 2 * (x * z - y * w), 2 * (y * z + x * w),
+                     1 - 2 * (x * x + y * y)], 1)
+
 def blobs(n=300, seed=0):
     r = np.random.default_rng(seed)
     c = np.array([[0, 0], [4, 0], [2, 3.5]])

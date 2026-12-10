@@ -16,12 +16,82 @@ delta V = R has its earliest cofacet at tau, so V is a cocycle on every prefix b
 sigma.  The reduced columns R of degree d, restricted to a prefix, are an echelon basis of the coboundaries B^(d+1) of
 that prefix (pivots distinct, records unitriangular), as in cupbar.cohomology for d = 1.
 """
+import ctypes
 import heapq
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
 
 INF = float("inf")
+_C = None
+
+
+def _clib():
+    """het/libhetcyc's coch_reduce (the column reduction in C++), or None (pure Python then)"""
+    global _C
+    if _C is None:
+        _C = False
+        try:
+            from .het_bridge import load_hetpy
+            hp = load_hetpy()
+            path = hp.lib_path("libhetcyc")
+            if os.path.exists(path) and os.environ.get("CUPBAR_PURE_PYTHON", "0") == "0":
+                lib = ctypes.CDLL(path)
+                if hasattr(lib, "coch_reduce"):
+                    P = ctypes.POINTER(ctypes.c_longlong)
+                    lib.coch_reduce.restype = ctypes.c_void_p
+                    lib.coch_reduce.argtypes = [ctypes.c_longlong, ctypes.c_longlong, P, P,
+                                                ctypes.POINTER(ctypes.c_ubyte)]
+                    lib.coch_nnz.restype = ctypes.c_longlong
+                    lib.coch_nnz.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                    lib.coch_fetch.restype = None
+                    lib.coch_fetch.argtypes = [ctypes.c_void_p, P, P, P, P, P]
+                    lib.coch_free.restype = None
+                    lib.coch_free.argtypes = [ctypes.c_void_p]
+                    _C = lib
+        except Exception:  # noqa: BLE001  (no HET library: pure Python)
+            _C = False
+    return _C or None
+
+
+class _Owner:
+    """pivot row -> column, backed by an array (-1: none); the dict-like part the engines use"""
+    __slots__ = ("a",)
+
+    def __init__(self, a):
+        self.a = a
+
+    def get(self, p, default=None):
+        k = self.a[p]
+        return default if k < 0 else int(k)
+
+    def __contains__(self, p):
+        return p < len(self.a) and self.a[p] >= 0
+
+    def __len__(self):
+        return int((self.a >= 0).sum())
+
+    def items(self):
+        ps = np.flatnonzero(self.a >= 0)
+        return zip(ps.tolist(), self.a[ps].tolist())
+
+
+class _CSR:
+    """key -> slice of a CSR (rows by column number); with an _Owner, keyed by pivot row instead"""
+    __slots__ = ("ptr", "idx", "owner")
+
+    def __init__(self, ptr, idx, owner=None):
+        self.ptr, self.idx, self.owner = ptr, idx, owner
+
+    def __getitem__(self, key):
+        k = key if self.owner is None else self.owner.a[key]
+        return self.idx[self.ptr[k]:self.ptr[k + 1]]
+
+    def get(self, key, default=None):
+        if self.owner is not None and self.owner.a[key] < 0:
+            return default
+        return self[key]
 
 
 class TooLarge(ValueError):
@@ -164,9 +234,10 @@ class BarK:
 
 @dataclass
 class Degree:
-    bars: list                    # every pair of this degree (zero-length ones included)
-    owner: dict                   # (d+1)-simplex p -> d-simplex whose reduced column has pivot p
-    reduced: dict                 # (d+1)-simplex p -> sorted reduced column (numbers of (d+1)-simplices)
+    bars: list                    # the pairs of this degree (Python path: zero-length ones too; C++ path: positive only)
+    owner: object                 # (d+1)-simplex p -> d-simplex whose reduced column has pivot p (.get(p))
+    reduced: object               # (d+1)-simplex p -> sorted reduced column (numbers of (d+1)-simplices)
+    records: object = None        # d-simplex k (a column that was reduced) -> its record V_k (sorted d-simplices)
 
 
 def _pop_pivot(heap):
@@ -177,6 +248,46 @@ def _pop_pivot(heap):
             continue
         return p
     return None
+
+
+def reduce_heap(vec, E, T, owner, R, extra=None, rec=None):
+    """Reduce the cochain vec (row numbers; entries >= T ignored) by the coboundaries of a prefix: the reduced columns
+    R[p] (pivot p, column owner.get(p) < E) restricted to rows < T, then by `extra` (pivot -> sorted list starting with
+    the pivot).  Stops at the first pivot that neither eliminates (echelon form, as a column reduction).  Entries are
+    kept in a heap with cancellation, so each step costs log(size) instead of a scan.  Returns (remainder as a sorted
+    list, empty if vec is a coboundary plus extras; with rec: the set of edges x = sum of records used, so that
+    delta x = the part removed by R)."""
+    if isinstance(vec, np.ndarray):
+        h = vec[vec < T].tolist()
+        h.sort()
+    else:
+        h = sorted(int(v) for v in vec if v < T)
+    x = set() if rec is not None else None
+    push, pop = heapq.heappush, heapq.heappop
+    while h:
+        p = pop(h)
+        if h and h[0] == p:
+            pop(h)
+            continue
+        k = owner.get(p)
+        if k is not None and k < E:
+            r = R[p]
+            t = int(np.searchsorted(r, T))
+            for y in r[1:t].tolist():
+                push(h, y)
+            if rec is not None:
+                rk = rec[k]
+                x.symmetric_difference_update(rk[:int(np.searchsorted(rk, E))].tolist())
+            continue
+        ex = extra.get(p) if extra else None
+        if ex is not None:
+            for y in ex[1:]:
+                push(h, y)
+            continue
+        h.append(p)
+        vals, cnt = np.unique(np.asarray(h, dtype=np.int64), return_counts=True)
+        return vals[cnt % 2 == 1].tolist(), x
+    return [], x
 
 
 def persistent_cohomology_k(F, upto):
@@ -204,8 +315,12 @@ def persistent_cohomology_k(F, upto):
             h0.append(BarK(0, 0.0, float(ew[k]), -1, k))
     h0 += [BarK(0, 0.0, INF, v, -1) for v in range(n) if root(v) == v]
     out = [Degree(h0, owner0, {})]
+    lib = _clib()
     for d in range(1, upto + 1):
         cleared = out[-1].owner
+        if lib is not None:
+            out.append(_reduce_c(lib, F, d, cleared))
+            continue
         ptr, cidx = F.cofacets(d)
         vd, vd1 = F.v[d], F.v[d + 1]
         owner, R, V, bars = {}, {}, {}, []
@@ -240,5 +355,42 @@ def persistent_cohomology_k(F, upto):
                 bars.append(BarK(d, float(vd[k]), float(vd1[p]), k, p, rec))
             else:
                 bars.append(BarK(d, float(vd[k]), INF, k, -1, rec))
-        out.append(Degree(bars, owner, {p: R[k] for p, k in owner.items()}))
+        out.append(Degree(bars, owner, {p: R[k] for p, k in owner.items()}, V))
     return out
+
+
+def _reduce_c(lib, F, d, cleared):
+    """degree d by het/coch.cpp; the same pairs, reduced columns and records as the Python loop"""
+    ptr, cidx = F.cofacets(d)
+    ncols, nrows = F.count(d), F.count(d + 1)
+    ptr = np.ascontiguousarray(ptr, np.int64)
+    cidx = np.ascontiguousarray(cidx, np.int64)
+    clr = np.zeros(ncols, np.uint8)
+    if isinstance(cleared, _Owner):
+        clr[np.flatnonzero(cleared.a[:ncols] >= 0)] = 1
+    else:
+        ks = np.fromiter((k for k in cleared if k < ncols), dtype=np.int64)
+        clr[ks] = 1
+    P = ctypes.POINTER(ctypes.c_longlong)
+    h = lib.coch_reduce(ncols, nrows, ptr.ctypes.data_as(P), cidx.ctypes.data_as(P),
+                        clr.ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte)))
+    try:
+        piv = np.empty(ncols, np.int64)
+        Rptr, Vptr = np.empty(ncols + 1, np.int64), np.empty(ncols + 1, np.int64)
+        Ridx = np.empty(lib.coch_nnz(h, 0), np.int64)
+        Vidx = np.empty(lib.coch_nnz(h, 1), np.int64)
+        lib.coch_fetch(h, piv.ctypes.data_as(P), Rptr.ctypes.data_as(P), Ridx.ctypes.data_as(P),
+                       Vptr.ctypes.data_as(P), Vidx.ctypes.data_as(P))
+    finally:
+        lib.coch_free(h)
+    own = np.full(nrows, -1, np.int64)
+    pk = np.flatnonzero(piv >= 0)
+    own[piv[pk]] = pk
+    owner = _Owner(own)
+    vd, vd1 = F.v[d], F.v[d + 1]
+    death = np.full(ncols, INF)
+    death[pk] = vd1[piv[pk]]
+    live = np.flatnonzero((piv != -2) & (death > vd))
+    bars = [BarK(d, float(vd[k]), float(death[k]), int(k), int(piv[k]) if piv[k] >= 0 else -1,
+                 Vidx[Vptr[k]:Vptr[k + 1]]) for k in live[::-1].tolist()]
+    return Degree(bars, owner, _CSR(Rptr, Ridx, owner), _CSR(Vptr, Vidx))

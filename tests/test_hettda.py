@@ -10,6 +10,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import hettda  # noqa: E402
+import hetpy  # noqa: E402
 from hettda import cycles, features, io as tio, pipeline, samples, significance  # noqa: E402
 from hettda.distances import bottleneck, wasserstein  # noqa: E402
 from scipy.optimize import linear_sum_assignment  # noqa: E402
@@ -422,6 +423,80 @@ a_ = hettda.steenrod_squares(r_k2, trim=False)
 b_ = hettda.steenrod_squares(r_k2)
 check("steenrod: HET-trimmed filtration gives the same Sq^1 barcode (H0..H2 preserved, Sq natural)",
       len(a_["sq"]) >= 1 and np.allclose(a_["sq"], b_["sq"]), f"{a_['simplices']} -> {b_['simplices']}, {np.round(b_['sq'], 3).tolist()}")
+
+# ---- cup-length (k겹 곱), 삼중 Massey 곱, w1 (방향성), C++ 코경계 축약
+import hettda.cupbar.flagk as fk  # noqa: E402
+from hettda.cupbar.massey import massey_persistence  # noqa: E402
+
+cl_t3 = hettda.cup_length(hettda.analyze(samples.torus3_flag(4), kind="graph", graph_mode="flag", maxdim=3), maxdeg=3)
+cl_t2 = hettda.cup_length(r_to, maxdeg=2)
+cl_w = hettda.cup_length(r_w, maxdeg=2)
+check("cup-length: 3-torus (flag) 3, torus 2, S2 v S1 v S1 1", cl_t3["max"] == 3 and cl_t2["max"] == 2 and cl_w["max"] == 1,
+      (cl_t3["max"], cl_t2["max"], cl_w["max"]))
+check("cup-length: the degree-2 products are the cup module's barcode",
+      np.allclose(np.sort(cl_t2["images"][2][2], 0), np.sort(hettda.cup_products(r_to)["cup"], 0)))
+r_so3 = hettda.analyze(samples.so3(800), maxdim=3, threshold=2.3)
+cl_so3 = hettda.cup_length(r_so3, maxdeg=3)
+check("cup-length: SO(3) = RP^3 has x^3 != 0: cl = 3 at large scales, 2 once x^2 lives, 1 below",
+      cl_so3["max"] == 3 and cl_so3["cup_length"](1.8, 2.2) == 3 and cl_so3["cup_length"](1.2) == 2
+      and cl_so3["cup_length"](0.7) == 1, f"{cl_so3['t']:.2f}s, simplices {cl_so3['simplices']}")
+mw = {w_: hettda.massey_products(hettda.analyze(samples.word_complex_flag(w_), kind="graph", graph_mode="flag", maxdim=2))
+      for w_ in ("[[x,y],z]", "[x,y]", "S2")}
+check("massey: disk on [[x,y],z]: no cup bar, one Massey bar; on [x,y]: a cup bar, no Massey bar; S2 wedge: neither "
+      "(all three have Betti numbers (1, 3, 1))",
+      len(mw["[[x,y],z]"]["cup"]) == 0 and len(mw["[[x,y],z]"]["massey"]) == 1 and len(mw["[x,y]"]["cup"]) == 1
+      and len(mw["[x,y]"]["massey"]) == 0 and len(mw["S2"]["cup"]) == 0 and len(mw["S2"]["massey"]) == 0)
+
+
+def coned_words(cones, seed):
+    """copies of the [[x,y],z] complex entering in vertex order over (0.5, 1], copy i coned off at cones[i]"""
+    E = samples.word_complex_flag("[[x,y],z]")
+    nv0 = int(E.max()) + 1
+    rg = np.random.default_rng(seed)
+    rows, base = [], 0
+    for k_, tc in enumerate(cones):
+        f = rg.permutation(nv0) / nv0
+        rows += [(base + a, base + b, 0.5 + 0.5 * max(f[a], f[b]) + 0.001 * rg.random()) for a, b in E.tolist()]
+        rows += [(base + v, base + nv0, tc + 0.01 * rg.random()) for v in range(nv0)]
+        if k_:
+            rows.append((0, base, 0.4))
+        base += nv0 + 1
+    A = np.array(rows)
+    return base, A[:, 0].astype(np.int64), A[:, 1].astype(np.int64), A[:, 2]
+
+
+nv_m, r_m, c_m, w_m = coned_words((2.0, 3.0), 1)
+mp_ = massey_persistence((r_m, c_m, w_m), nv_m, max_alive=60)
+check("massey: two copies coned off at 2 and 3 give two Massey bars dying there (bars checked against dense F2 algebra "
+      "at every step in the development tests)", len(mp_.massey) == 2 and np.allclose(np.sort(mp_.massey[:, 1]), [2, 3], atol=0.011),
+      np.round(mp_.massey, 3).tolist())
+o_m = hettda.orientability(X=samples.mobius(1200), threshold=0.6)
+o_c = hettda.orientability(X=samples.cylinder(1200), threshold=0.6)
+o_k = hettda.orientability(r_kb)
+o_t = hettda.orientability(r_to)
+check("orientability: Mobius band and Klein bottle have w1 != 0 (with the orientation-reversing loop), the cylinder and "
+      "torus do not", o_m["w1"] is not None and o_k["w1"] is not None and o_c["orientable"] is True and o_t["orientable"] is True
+      and o_m["dim"] == 2 and len(o_m["cycle"]) > 10,
+      f"Mobius w1 from {o_m['w1'][0]:.3g}, Klein from {o_k['w1'][0]:.3g}" if o_m["w1"] and o_k["w1"] else "")
+lib_ = fk._clib()
+if lib_ is not None:
+    u_, v_, w_ = hetpy.edges_points(np.ascontiguousarray(samples.klein_bottle(400), float), 1.4)
+    F_ = fk.FlagK(400, np.minimum(u_, v_), np.maximum(u_, v_), np.asarray(w_, float), top=3)
+    fk._C = False
+    A_ = fk.persistent_cohomology_k(F_, upto=2)
+    fk._C = None
+    B_ = fk.persistent_cohomology_k(F_, upto=2)
+    okc = True
+    for d_ in (1, 2):
+        okc &= sorted((b.birth_simplex, b.death_simplex) for b in A_[d_].bars if b.death > b.birth) == \
+            sorted((b.birth_simplex, b.death_simplex) for b in B_[d_].bars)
+        for p_, k_ in A_[d_].owner.items():
+            okc &= B_[d_].owner.get(p_) == k_ and np.array_equal(np.asarray(A_[d_].reduced[p_]), np.asarray(B_[d_].reduced[p_])) \
+                and np.array_equal(np.asarray(A_[d_].records[k_]), np.asarray(B_[d_].records[k_]))
+    check("cochain engine: the C++ coboundary reduction (het/coch.cpp) = the Python one (pairs, reduced columns, records)",
+          okc, f"simplices {[F_.count(d) for d in range(4)]}")
+else:
+    check("cochain engine: het/coch.cpp is in libhetcyc", False, "rebuild with ./build.sh")
 
 # ---- 유의성
 _, raw, prm = samples.make("circle")
