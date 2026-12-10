@@ -148,12 +148,14 @@ def vr_persistence(X=None, D=None, maxdim=2, threshold=None, engine="auto", trim
                 # v48: large clouds by cells without their edge list (the subproblems from the coordinates)
                 perm = hetpy.points_order(P, thr, threads=threads)
                 if perm is not None:
-                    return _points_cells(np.ascontiguousarray(P[perm]), maxdim, thr, engine, info, threads, t0)
+                    return _unperm(perm, info,
+                                   _points_cells(np.ascontiguousarray(P[perm]), maxdim, thr, engine, info, threads, t0))
             es = hetpy.edges_points_sorted(P, thr, threads=threads)
             if es is not None:
                 perm, r, c, v = es
                 P = np.ascontiguousarray(P[perm])
-                return _from_edges(n, r, c, v, maxdim, thr, do_trim, engine, info, threads, t0, points=P, cells=cells)
+                return _unperm(perm, info, _from_edges(n, r, c, v, maxdim, thr, do_trim, engine, info, threads, t0,
+                                                       points=P, cells=cells))
         r, c, v = hetpy.edges_points(P, thr, threads=threads)
         return _from_edges(n, r, c, v, maxdim, thr, do_trim, engine, info, threads, t0, points=P, cells=cells)
     Dc, n = _condensed(X, D)
@@ -229,6 +231,21 @@ def use_points_cells(n):
     return n >= (1 << 18) and hetpy.has_trim_points()
 
 
+def _keep_edges(info, r, c, v, p):
+    """info['_keep_edges'] = True asks for the trimmed edge list (it preserves H_0..H_p by inclusion at every scale, so
+    the F2 cohomology ring up to degree p too; hettda.cup reuses it instead of trimming again)."""
+    if info is not None and info.get("_keep_edges"):
+        info["_kept_edges"] = (np.asarray(r), np.asarray(c), np.asarray(v), int(p))
+
+
+def _unperm(perm, info, dgms):
+    """kept edges of a spatially renumbered point cloud back in the input numbering"""
+    if info is not None and "_kept_edges" in info:
+        r, c, v, p = info["_kept_edges"]
+        info["_kept_edges"] = (np.asarray(perm)[r].astype(np.int32), np.asarray(perm)[c].astype(np.int32), v, p)
+    return dgms
+
+
 def _points_cells(P, maxdim, thr, engine, info, threads, t0):
     """v48: vr_persistence's way for a point cloud trimmed by cells without its edge list (P in its spatial order)"""
     n = P.shape[0]
@@ -242,6 +259,7 @@ def _points_cells(P, maxdim, thr, engine, info, threads, t0):
     hm = maxdim if use_hints() else None
     res = hetpy.trim_points_cells(P, thr, maxdim, cl, threads=threads, cell_info=ci, hint_maxdim=hm)
     r, c, v, stats = res
+    _keep_edges(info, r, c, v, maxdim)
     stats = dict(stats, cells=ci)
     n_edges = stats["processed"]
     eng = _engine(engine, len(r) / max(1.0, n * (n - 1) / 2.0), maxdim)
@@ -309,6 +327,7 @@ def _from_edges(n, r, c, v, maxdim, thr, do_trim, engine, info, threads, t0, poi
         if cl is not None or hint is not None:
             stats = dict(stats, cells=ci)
         r, c, v = r[keep], c[keep], v[keep]
+        _keep_edges(info, r, c, v, maxdim)
     eng = _engine(engine, len(r) / max(1.0, n * (n - 1) / 2.0), maxdim)
     t2 = time.perf_counter()
     if eng == "fph" and engine == "auto":

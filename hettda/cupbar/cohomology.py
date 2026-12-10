@@ -10,11 +10,23 @@ An unpaired positive edge gives an essential bar with a cocycle V_k on the whole
 The reduced columns R_k (pivot p) are also kept: restricted to the subcomplex before any triangle they span the
 coboundaries B^2 of that subcomplex (cupbar.cup uses this to test products for triviality).
 """
+import heapq
 from dataclasses import dataclass, field
 
 import numpy as np
 
 INF = float("inf")
+
+
+def _pop_pivot(heap):
+    """smallest entry of odd multiplicity in the heap (removed), or None; pairs of equal entries cancel"""
+    while heap:
+        p = heapq.heappop(heap)
+        if heap and heap[0] == p:
+            heapq.heappop(heap)
+            continue
+        return p
+    return None
 
 
 @dataclass
@@ -40,7 +52,81 @@ class Cohomology:
 
 
 def persistent_cohomology(F):
-    """F: Flag2.  Returns Cohomology."""
+    """F: Flag2.  Returns Cohomology (the same pairs, cocycles and reduced columns as the reference below).
+
+    The same reduction, with the column that needs no work taken as it is: in a flag filtration almost every
+    coboundary column arrives with a pivot (its earliest triangle) that no later column has claimed (0.4% collide on
+    a 2000-point S2 v S1 v S1), so it is stored as the sorted array of its cofacets with record {k}, without building
+    any set.  Colliding columns are reduced with sorted arrays (np.setxor1d)."""
+    n, m = F.n, F.m
+    ew, tv = F.ew, F.tv
+    cob = F.edge_cofacets()
+
+    # H^0 by union-find: the edges that kill H^0 classes are the ones that join two components in the filtration
+    # order (the persistence pairs do not depend on the algorithm), and they are what clearing needs.  The coboundary
+    # reduction of the vertex columns would rebuild the cut of every growing component.
+    parent = list(range(n))
+
+    def root(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    piv0 = set()
+    h0 = []
+    for k, (a, b) in enumerate(zip(F.eu.tolist(), F.ev.tolist())):
+        ra, rb = root(a), root(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+            piv0.add(k)
+            h0.append(Bar(0, 0.0, float(ew[k]), -1, k))
+    h0 += [Bar(0, 0.0, INF, v, -1) for v in range(n) if root(v) == v]
+
+    owner = {}   # triangle p -> edge k
+    R = {}       # edge k -> reduced column (sorted triangle indices)
+    V = {}       # edge k -> record (sorted edge indices)
+    h1 = []
+    for k in range(m - 1, -1, -1):
+        if k in piv0:
+            continue
+        col = cob[k]
+        if len(col) and int(col[0]) not in owner:      # pivot free on arrival: nothing to reduce
+            p = int(col[0])
+            owner[p] = k
+            R[k] = col
+            V[k] = np.array([k], dtype=np.int64)
+            h1.append(Bar(1, float(ew[k]), float(tv[p]), k, p, V[k]))
+            continue
+        # a colliding column: the working column is a heap of entries with multiplicity (as in Ripser); equal entries
+        # meet at the top and cancel in pairs, so the pivot comes out in O(log) instead of a scan of the column
+        heap = col.tolist()           # a sorted list is a heap
+        rs = {k}
+        p = _pop_pivot(heap)
+        while p is not None:
+            o = owner.get(p)
+            if o is None:
+                break
+            for x in R[o][1:].tolist():   # R[o][0] == p cancels the popped pivot
+                heapq.heappush(heap, x)
+            rs.symmetric_difference_update(V[o].tolist())
+            p = _pop_pivot(heap)
+        rec = np.array(sorted(rs), dtype=np.int64)
+        if p is not None:
+            rest, cnt = np.unique(np.asarray(heap, dtype=np.int64), return_counts=True)
+            col = np.r_[np.int64(p), rest[cnt % 2 == 1]]
+            owner[p] = k
+            R[k] = col
+            V[k] = rec
+            h1.append(Bar(1, float(ew[k]), float(tv[p]), k, p, rec))
+        else:
+            h1.append(Bar(1, float(ew[k]), INF, k, -1, rec))
+
+    return Cohomology(h0=h0, h1=h1, pivots=owner, reduced={p: R[k] for p, k in owner.items()})
+
+
+def persistent_cohomology_reference(F):
+    """F: Flag2.  Returns Cohomology.  (Plain set-based reduction; kept to check the fast one.)"""
     n, m = F.n, F.m
     ew, tv = F.ew, F.tv
     vcob = F.vertex_cofacets()

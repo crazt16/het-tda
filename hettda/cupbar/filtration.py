@@ -38,8 +38,16 @@ class Flag2:
                 raise ValueError("edges: every pair at most once")
         self.n = int(n)
         self.eu, self.ev, self.ew = lo, hi, w
-        self.m = m = len(w)
+        self.m = len(w)
+        (self.tp, self.tq, self.tr, self.t_pq, self.t_qr, self.t_pr) = _triangles(self.n, lo, hi)
+        self.tv = w[np.maximum(np.maximum(self.t_pq, self.t_qr), self.t_pr)] if len(self.tp) else np.zeros(0)
+        self.T = len(self.tv)
+        self._cob = None
+        self._vcob = None
 
+    def _reference_triangles(self):
+        """the triangle list made one edge at a time (the definition; tests compare _triangles with it)"""
+        lo, hi, w, m = self.eu, self.ev, self.ew, self.m
         nbr = [dict() for _ in range(self.n)]  # vertex -> {neighbour: edge index}, earlier edges only
         tp, tq, tr, epq, eqr, epr, tval = [], [], [], [], [], [], []
         for k in range(m):
@@ -62,12 +70,8 @@ class Flag2:
             Na[b] = k
             Nb[a] = k
         I = np.int64
-        self.tp, self.tq, self.tr = np.array(tp, I), np.array(tq, I), np.array(tr, I)
-        self.t_pq, self.t_qr, self.t_pr = np.array(epq, I), np.array(eqr, I), np.array(epr, I)
-        self.tv = np.array(tval, np.float64)
-        self.T = len(self.tv)
-        self._cob = None
-        self._vcob = None
+        return (np.array(tp, I), np.array(tq, I), np.array(tr, I), np.array(epq, I), np.array(eqr, I),
+                np.array(epr, I), np.array(tval, np.float64))
 
     # ---- coboundaries (sorted index arrays)
     def edge_cofacets(self):
@@ -105,6 +109,45 @@ class Flag2:
     def edge_pairs(self, idx):
         idx = np.asarray(idx, dtype=np.int64)
         return np.c_[self.eu[idx], self.ev[idx]]
+
+
+def _triangles(n, lo, hi):
+    """All triangles p < q < r of the graph with edges k (lo[k] < hi[k], indexed in filtration order), in the order
+    (last edge, third vertex): the order in which Flag2's definition makes them, vectorised per vertex.
+    Returns tp, tq, tr, t_pq, t_qr, t_pr."""
+    I = np.int64
+    m = len(lo)
+    empty = tuple(np.zeros(0, I) for _ in range(6))
+    if m < 3:
+        return empty
+    key = lo * n + hi
+    korder = np.argsort(key, kind="stable")
+    skey = key[korder]
+    o = np.lexsort((hi, lo))
+    LO, HI, K = lo[o], hi[o], o.astype(I)
+    starts = np.searchsorted(LO, np.arange(n + 1))
+    parts = []
+    for p in range(n):
+        s, e = int(starts[p]), int(starts[p + 1])
+        if e - s < 2:
+            continue
+        qs, ks = HI[s:e], K[s:e]
+        iu, ju = np.triu_indices(e - s, 1)
+        kk = qs[iu] * n + qs[ju]
+        pos = np.searchsorted(skey, kk)
+        pos[pos >= m] = m - 1
+        ok = skey[pos] == kk
+        if not ok.any():
+            continue
+        iu, ju = iu[ok], ju[ok]
+        parts.append((np.full(len(iu), p, I), qs[iu], qs[ju], ks[iu], korder[pos[ok]].astype(I), ks[ju]))
+    if not parts:
+        return empty
+    tp, tq, tr, epq, eqr, epr = (np.concatenate(c) for c in zip(*parts))
+    last = np.maximum(np.maximum(epq, eqr), epr)
+    third = np.where(last == epq, tr, np.where(last == eqr, tp, tq))
+    s = np.lexsort((third, last))
+    return tp[s], tq[s], tr[s], epq[s], eqr[s], epr[s]
 
 
 def vr_edges(X=None, D=None, threshold=None):

@@ -179,6 +179,25 @@ check("cup: HET-trimmed filtration gives the same cup barcode (H0..H2 preserved 
       np.allclose(a_["cup"], b_["cup"]) and len(a_["pairs"]) == len(b_["pairs"]),
       f"edges {b_['kept']} -> {a_['kept']}, {b_['t']:.2f}s -> {a_['t']:.2f}s")
 
+
+def cup_key(c):
+    return (sorted(map(tuple, np.asarray(c["cup"]).tolist())),
+            sorted((p["a"], p["b"], p["birth"], p["death"]) for p in c["pairs"]))
+
+
+okf = True
+for X_ in (samples.torus(800), samples.wedge(800), samples.torus(400, noise=0.08, seed=3)):
+    r_ = hettda.analyze(X_, maxdim=2)
+    okf &= cup_key(hettda.cup_products(r_, method="fast")) == cup_key(hettda.cup_products(r_, method="reference"))
+check("cup: H2-guided method = reference (cup barcode and every pair's interval; torus, S2 v S1 v S1, noisy torus)", okf)
+r_k = hettda.analyze(samples.torus(800), maxdim=2, keep_edges=True)
+c_k = hettda.cup_products(r_k)
+check("cup: reusing the PH run's trimmed edges (keep_edges) gives the same result", r_k.trimmed is not None
+      and r_k.trimmed[3] == 2 and cup_key(c_k) == cup_key(c_t), f"{len(r_k.trimmed[0])} edges reused")
+r_d = hettda.analyze(squareform(pdist(samples.torus(500, seed=7))), kind="distance", maxdim=2, keep_edges=True)
+check("cup: keep_edges on a distance matrix = trimming again", cup_key(hettda.cup_products(r_d))
+      == cup_key(hettda.cup_products(hettda.analyze(squareform(pdist(samples.torus(500, seed=7))), kind="distance", maxdim=2))))
+
 # ---- 유의성
 _, raw, prm = samples.make("circle")
 prep = pipeline.prepare(raw, prm)

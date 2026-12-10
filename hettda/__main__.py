@@ -44,7 +44,8 @@ def main(argv=None):
         raw = tio.load_any(f.read(), os.path.basename(a.file), a.kind)
     prm = {"maxdim": a.maxdim, "threshold": a.threshold, "threshold_quantile": a.quantile, "normalize": a.normalize,
            "subsample": a.subsample, "subsample_size": a.size, "embed_dim": a.embed_dim, "delay": a.delay, "stride": a.stride,
-           "graph_mode": a.graph_mode if raw["kind"] == "graph" else None, "threads": a.threads}
+           "graph_mode": a.graph_mode if raw["kind"] == "graph" else None, "threads": a.threads,
+           "keep_edges": bool(a.cup)}
     prep = pipeline.prepare(raw, prm)
     res = pipeline.run_ph(prep)
     band = significance.bootstrap_band(prep, res, B=a.bootstrap, alpha=a.alpha) if a.bootstrap > 0 else None

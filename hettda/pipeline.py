@@ -22,6 +22,7 @@ def default_params(kind="points"):
         "graph_mode": "shortest" if kind == "graph" else None,  # shortest: 최단경로 거리 / flag: 변 가중치 그대로
         "threads": 0,
         "edge_budget": None,      # auto 서브샘플의 변 수 상한 (None: 차수에 따라)
+        "keep_edges": False,      # maxdim >= 2일 때 HET가 다듬은 변 목록을 Result.trimmed에 남김 (cup_products가 다시 다듬지 않음)
     }
 
 
@@ -38,6 +39,7 @@ class Result:
     index: np.ndarray = None     # 분석에 쓴 점들의 원래 번호
     notes: list = field(default_factory=list)
     params: dict = field(default_factory=dict)
+    trimmed: tuple = None        # keep_edges: (rows, cols, vals, p) HET가 다듬은 변 (H0..H_p 보존), 분석에 쓴 점 번호
 
 
 def auto_delay(x, max_lag=None):
@@ -278,7 +280,7 @@ def run_ph(prep):
     """prepare의 결과 -> Result."""
     p = prep["params"]
     md = int(p["maxdim"])
-    info = {}
+    info = {"_keep_edges": True} if p.get("keep_edges") and md >= 2 else {}
     t0 = time.perf_counter()
     thr = prep["threshold"]
     if prep.get("edges") is not None:
@@ -292,12 +294,15 @@ def run_ph(prep):
             D = np.where(np.isinf(D), 2 * thr + 1, D)  # 스케일 상한 밖: 들어오지 않음
         dg = hetph.vr_persistence(D=D, maxdim=md, threshold=thr, info=info, threads=int(p["threads"]))
     info["t_total"] = time.perf_counter() - t0
+    kept = info.pop("_kept_edges", None)
+    info.pop("_keep_edges", None)
     info = {k: (float(x) if isinstance(x, (np.floating, float)) else int(x) if isinstance(x, (np.integer,)) else x)
             for k, x in info.items() if k != "trim_stats"}
     dg = [np.asarray(d, float).reshape(-1, 2) for d in dg]
     dg = [d[np.lexsort((d[:, 0], -(np.where(np.isinf(d[:, 1]), np.inf, d[:, 1] - d[:, 0]))))] for d in dg]  # 긴 막대 먼저
     return Result(dgms=dg, kind=prep["kind"], n=prep["n"], threshold=float(thr), info=info, points=prep.get("points"),
-                  D=prep.get("D"), edges=prep.get("edges"), index=prep.get("index"), notes=list(prep["notes"]), params=dict(p))
+                  D=prep.get("D"), edges=prep.get("edges"), index=prep.get("index"), notes=list(prep["notes"]), params=dict(p),
+                  trimmed=kept)
 
 
 def analyze(data, kind=None, **params):

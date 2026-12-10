@@ -51,7 +51,10 @@ class CupEngine:
             k = owner.get(p)
             if k is not None and k < E:
                 r = R[p]
-                vec.symmetric_difference_update(r[:bisect_left(r, T)])
+                if isinstance(r, np.ndarray):
+                    vec.symmetric_difference_update(r[:int(np.searchsorted(r, T))].tolist())
+                else:
+                    vec.symmetric_difference_update(r[:bisect_left(r, T)])
                 continue
             x = extra.get(p)
             if x is None:
@@ -171,10 +174,14 @@ class CupResult:
     F: Flag2 = field(default=None, repr=False)
     engine: CupEngine = field(default=None, repr=False)
     _masks: list = field(default=None, repr=False)
+    method: str = "reference"             # 'fast' (H2-guided) or 'reference'
+    candidates: int = None                # fast: number of pairs that had to be formed
 
     def table(self, t):
         """(rank of the cup image at t, [(i, j, nonzero)] for the alive generator pairs; i, j index bars)"""
         sub = [self.bars[i] for i in self.used]
+        if self._masks is None:
+            self._masks = [self.engine.mask(b) for b in sub]
         rank, rows = self.engine.table(sub, self._masks, t)
         return rank, [(self.used[i], self.used[j], nz) for i, j, nz in rows]
 
@@ -187,12 +194,16 @@ def _value(F, top):
     return float(F.tv[top]) if top < F.T else INF
 
 
-def cup_persistence(X=None, D=None, edges=None, n=None, threshold=None, min_persistence=0.0, pairs=True):
+def cup_persistence(X=None, D=None, edges=None, n=None, threshold=None, min_persistence=0.0, pairs=True,
+                    method="auto", h2=None, het_dir=None):
     """Persistent cup products H^1 x H^1 -> H^2 of a Vietoris-Rips (or flag) filtration over F2.
 
     X: points (n, d) | D: distance matrix (n, n) | edges=(rows, cols, vals) with n: a flag filtration.
     threshold: largest scale (default: enclosing radius for X / D, the largest edge value for edges).
     min_persistence: only H1 bars longer than this generate products (0: all, the exact image).
+    method: 'fast' = guided by the H2 barcode (cupbar.fast; exact), 'reference' = every overlapping pair,
+            'auto' = fast when an H2 barcode is given or can be computed (HET, else Ripser), else reference.
+    h2: the H2 barcode (k, 2) of the same filtration, if already known (e.g. hettda's res.dgms[2]).
     """
     if edges is not None:
         r, c, w = (np.asarray(a) for a in edges)
@@ -213,27 +224,47 @@ def cup_persistence(X=None, D=None, edges=None, n=None, threshold=None, min_pers
     sub = [bars[i] for i in used]
 
     eng = CupEngine(F, coh)
-    masks = [eng.mask(b) for b in sub]
-    found = eng.image_bars(sub, masks)
-    cup, cup_pairs = [], []
-    for f in found:
-        b, d = float(F.tv[f["birth_tri"]]), _value(F, f["top"])
-        if d > b:
-            cup.append((b, d))
+    if method not in ("auto", "fast", "reference"):
+        raise ValueError("method: 'auto', 'fast' or 'reference'")
+    if method != "reference" and h2 is None:
+        from .fast import h2_barcode
+        h2 = h2_barcode(n, r, c, w, het_dir=het_dir)
+        if h2 is None and method == "fast":
+            raise RuntimeError("method='fast' needs the H2 barcode: pass h2=..., or install HET (het_dir) or ripser")
+    cup, cup_pairs, pr, masks, ncand = [], [], None, None, None
+    if method != "reference" and h2 is not None:
+        from .fast import FastCup
+        fc = FastCup(eng, sub, h2)
+        ncand = fc.n_candidates
+        for f in fc.image_bars():
+            cup.append((f["birth"], f["death"]))
             cup_pairs.append((used[f["i"]], used[f["j"]]))
-    pr = None
-    if pairs:
-        pr = []
-        for f in eng.pair_bars(sub, masks):
+        if pairs:
+            pr = [{"i": used[f["i"]], "j": used[f["j"]], "birth": f["birth"], "death": f["death"]}
+                  for f in fc.pair_bars()]
+        used_method = "fast"
+    else:
+        masks = [eng.mask(b) for b in sub]
+        for f in eng.image_bars(sub, masks):
             b, d = float(F.tv[f["birth_tri"]]), _value(F, f["top"])
             if d > b:
-                pr.append({"i": used[f["i"]], "j": used[f["j"]], "birth": b, "death": d})
+                cup.append((b, d))
+                cup_pairs.append((used[f["i"]], used[f["j"]]))
+        if pairs:
+            pr = []
+            for f in eng.pair_bars(sub, masks):
+                b, d = float(F.tv[f["birth_tri"]]), _value(F, f["top"])
+                if d > b:
+                    pr.append({"i": used[f["i"]], "j": used[f["j"]], "birth": b, "death": d})
+        used_method = "reference"
 
     def arr(x):
         return np.array(x, dtype=float).reshape(-1, 2)
 
     order = np.argsort([-(d - b) for b, d in cup], kind="stable") if cup else []
+    if pr is not None:
+        pr.sort(key=lambda p: (-(p["death"] - p["birth"]), p["i"], p["j"]))
     return CupResult(threshold=thr, dgm0=arr(sorted(h0, key=lambda x: -(x[1] - x[0]))),
                      dgm1=arr([(b.birth, b.death) for b in bars]), bars=bars, used=used,
                      cup=arr([cup[k] for k in order]), cup_pairs=[cup_pairs[k] for k in order],
-                     pairs=pr, F=F, engine=eng, _masks=masks)
+                     pairs=pr, F=F, engine=eng, _masks=masks, method=used_method, candidates=ncand)

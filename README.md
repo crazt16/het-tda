@@ -44,6 +44,9 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   im(H1 × H1 → H2)의 바코드와, 막대마다 그 막대를 만드는 두 H1 막대입니다. 토러스와 S2 ∨ S1 ∨ S1 은 바코드가 같지만
   토러스에만 cup 막대가 생깁니다. HET로 다듬은 필트레이션(H0..H2 보존)에서 계산합니다: 다듬기의 포함 사상이 H0..H2
   동형이라 F2 코호몰로지 환 구조도 그대로이고, 결과는 다듬기 전과 같습니다 (`hettda/cup.py`, `hettda/cupbar/`).
+  곱할 H1 막대 쌍은 H2 바코드로 미리 고릅니다: cup 상은 H2의 부분 모듈이라 그 막대 [b, d)마다 왼쪽 끝이 같고 d 이후까지 사는
+  H2 막대가 있습니다(유도 매칭). 그래서 비용이 H1 막대 수의 제곱이 아니라 출력을 따라가고, 토러스 1만 2천 점(H1 막대 3365개)의
+  cup 계산이 1.7초입니다. `analyze(..., keep_edges=True)`로 PH를 계산해 두면 그때 다듬은 변을 다시 써서 다듬기도 다시 하지 않습니다.
 - **최고 차수는 숫자로 입력**합니다 (0–8). 차수가 높을수록 단체가 급격히 늘어 오래 걸립니다.
 - **유의성**: 데이터를 복원추출로 B번 다시 뽑아 원래 다이어그램과의 bottleneck 거리 분포를 구하고, (1−α) 분위수 c에 대해
   persistence > 2c 인 막대를 유의하다고 표시합니다.
@@ -73,6 +76,7 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     res = hettda.analyze(edges, kind="graph")
     hettda.bottleneck(res.dgms[1], other.dgms[1]); hettda.wasserstein(a, b, q=2)
     hettda.cycle(res, 1, 0)                                 # 가장 긴 H1 막대의 대표 사이클 (dim, 막대 번호)
+    res = hettda.analyze(X, maxdim=2, keep_edges=True)      # keep_edges: cup_products가 다듬은 변을 다시 씀
     cp = hettda.cup_products(res)                           # cp['cup']: cup 바코드, cp['cup_factors']: 곱하는 H1 막대 둘
     hettda.betti_curve(dgm, grid); hettda.landscape(dgm, grid, k=5); hettda.persistence_image(dgm, res=20)
 
@@ -91,8 +95,8 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
 - 막대가 3000개(Wasserstein은 1500개)를 넘는 다이어그램의 거리는 긴 막대만으로 계산하고, 그때의 오차 상한을 함께 표시합니다.
 - 최단경로 모드는 꼭짓점 6000개까지입니다.
 - **cup product**는 지금 F2 계수, H1 × H1 → H2 (cup-length 2)만 계산하고, 웹앱에는 아직 나오지 않습니다(파이썬·명령줄).
-  계산 코드는 순수 파이썬이라 짧은 H1 막대가 아주 많으면 느려집니다: `cup_products(res, min_persistence=...)`로 긴 막대끼리만
-  곱할 수 있습니다(그때는 그 막대들이 만드는 부분 모듈의 바코드).
+  계산 코드는 파이썬(numpy, scipy)입니다. `cup_products(res, min_persistence=...)`로 긴 막대끼리만 곱할 수도 있습니다(그때는
+  그 막대들이 만드는 부분 모듈의 바코드). `method="reference"`는 모든 쌍을 곱하는 원래 방법으로, 대조용입니다.
 - 웹앱의 데이터와 결과는 서버 메모리에만 있습니다. 서버를 끄면 사라지므로 필요한 것은 내보내 두세요.
 
 ## 점검
