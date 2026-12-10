@@ -18,6 +18,7 @@
   그 밖              -> 특이점                       (type 'singular'), score = min_k |betti - e_k|_1
 """
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -76,17 +77,17 @@ def _cone_edges(rows, cols, vals, d_center, r, eps, prune=True):
     inner = d_center < r
     if prune and m:
         ii, jj = inner[rows], inner[cols]
-        # interior neighbours of every A point, as packed bits over the interior points
+        # interior neighbours of every A point, as bit rows over the interior points (64-bit words)
         I = np.flatnonzero(inner)
         pos = np.full(m, -1, np.int64)
         pos[I] = np.arange(len(I))
-        nI = max(len(I), 1)
+        W = max(1, (len(I) + 63) // 64)
         mix = ii != jj
         a_end = np.where(ii[mix], cols[mix], rows[mix])
-        i_end = np.where(ii[mix], rows[mix], cols[mix])
-        bits = np.zeros((m, (nI + 7) // 8), np.uint8)
-        if len(a_end):
-            np.bitwise_or.at(bits, (a_end, pos[i_end] >> 3), (1 << (pos[i_end] & 7)).astype(np.uint8))
+        i_end = pos[np.where(ii[mix], rows[mix], cols[mix])]
+        dense = np.zeros((m, 64 * W), bool)
+        dense[a_end, i_end] = True
+        bits = np.packbits(dense, axis=1, bitorder="little").view(np.uint64)      # (m, W)
         has_inner = bits.any(axis=1)
         aa = ~ii & ~jj
         keep = np.ones(len(rows), bool)
@@ -223,13 +224,33 @@ def local_homology(res=None, X=None, D=None, r=None, s=None, eps=None, window=0.
             return idx, DU[pos[c], idx]
     G = csr_matrix((w, (lo_, hi_)), shape=(len(U), len(U)))
     G.sum_duplicates()
+    indptr, indices, gdata = G.indptr.astype(np.int64), G.indices.astype(np.int64), G.data
+    local = threading.local()
+
+    def induced(idx):
+        """edges of G among the sorted vertices idx, as local (row < col) in (row, col) order"""
+        loc = getattr(local, "loc", None)
+        if loc is None:
+            loc = local.loc = np.full(len(U), -1, np.int64)
+        m_ = len(idx)
+        st = indptr[idx]
+        ln = indptr[idx + 1] - st
+        tot = int(ln.sum())
+        if tot == 0:
+            return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0)
+        off = np.repeat(st - np.concatenate(([0], np.cumsum(ln)[:-1])), ln) + np.arange(tot)
+        cg = indices[off]
+        loc[idx] = np.arange(m_)
+        lc = loc[cg]
+        loc[idx] = -1
+        k = lc >= 0
+        return np.repeat(np.arange(m_), ln)[k], lc[k], gdata[off[k]]
 
     lo = window * eps
 
     def one(t):
         idx, dc = ball(int(centers[t]))
-        S = G[idx][:, idx].tocoo()
-        nv, rr, cc, vv = _cone_edges(S.row.astype(np.int64), S.col.astype(np.int64), S.data, dc, r, eps, prune=prune)
+        nv, rr, cc, vv = _cone_edges(*induced(idx), dc, r, eps, prune=prune)
         dg = _relative_diagrams(nv, rr, cc, vv, maxdim, 1)
         b = [int(((d[:, 0] <= lo) & np.isinf(d[:, 1])).sum()) for d in dg[:maxdim + 1]]
         return len(idx), b, (dg if keep_diagrams else None)

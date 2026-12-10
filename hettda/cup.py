@@ -37,8 +37,8 @@ def _sorted_edges(u, v, w):
     return np.ascontiguousarray(lo[o]), np.ascontiguousarray(hi[o]), np.ascontiguousarray(np.asarray(w, float)[o])
 
 
-def _trim2(res, n, lo, hi, w, threads):
-    """HET 다듬기 (H0..H2 보존), PH 계산 때처럼 셀과 apex 힌트를 씁니다."""
+def _trim2(res, n, lo, hi, w, threads, p=2):
+    """HET 다듬기 (H0..H_p 보존), PH 계산 때처럼 셀과 apex 힌트를 씁니다."""
     import hetph
     cl = hint = None
     if hetph.use_cells(n) and hetpy.has_cells():
@@ -48,8 +48,8 @@ def _trim2(res, n, lo, hi, w, threads):
             cl = hetpy.graph_cells(int(n), lo, hi, w, hetph._cell_size(), threads=threads)
     if res.points is not None and hetph.use_hints():
         hint = hetpy.mid_hints(np.ascontiguousarray(res.points, float), lo, hi, float(res.threshold), threads=threads,
-                               maxdim=2)
-    keep, _ = hetpy.trim(int(n), lo, hi, w, 2, "cumulative", threads=threads, cells=cl, hint=hint)
+                               maxdim=p)
+    keep, _ = hetpy.trim(int(n), lo, hi, w, p, "cumulative", threads=threads, cells=cl, hint=hint)
     return np.asarray(keep, bool)
 
 

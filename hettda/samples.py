@@ -34,6 +34,16 @@ def sphere(n=600, noise=0.0, seed=0):
     return X + r.normal(0, noise, (n, 3))
 
 
+
+def klein_bottle(n=1500, R=2.0, r0=0.8, noise=0.0, seed=0):
+    """R^4 안의 클라인 병: ((R + r0 cos p) cos t, (R + r0 cos p) sin t, r0 sin p cos(t/2), r0 sin p sin(t/2)).
+    F2 베티수 (1, 2, 1)이 토러스와 같고 cup 상도 H^2 전체로 같지만, Sq^1 : H^1 -> H^2 (제곱 a -> a u a)가 0이 아닙니다."""
+    r = np.random.default_rng(seed)
+    t, p = r.uniform(0, 2 * np.pi, (2, n))
+    X = np.c_[(R + r0 * np.cos(p)) * np.cos(t), (R + r0 * np.cos(p)) * np.sin(t), r0 * np.sin(p) * np.cos(t / 2),
+              r0 * np.sin(p) * np.sin(t / 2)]
+    return X + r.normal(0, noise, X.shape)
+
 def wedge(n=800, R=1.5, r0=0.8, noise=0.0, seed=0):
     """S2 v S1 v S1 ('미키마우스'): 반지름 R 구면의 두 극에 반지름 r0 원이 붙은 모양.
     베티수 (1, 2, 1)이 토러스와 같지만 H1 클래스끼리의 cup product가 모두 0입니다."""
@@ -65,6 +75,34 @@ def plane_line(n=3000, seed=0):
     P = r.uniform(-1, 1, (m, 2))
     L = r.uniform(-1, 1, n - m)
     return np.vstack([np.c_[P, 0 * P[:, 0]], np.c_[0 * L, 0 * L, L]])
+
+
+_RP2_6 = [(0, 1, 2), (0, 2, 3), (0, 3, 4), (0, 4, 5), (0, 5, 1), (1, 2, 4), (2, 3, 5), (3, 4, 1), (4, 5, 2), (5, 1, 3)]
+
+
+def rp2_flag(suspensions=0):
+    """RP^2 (6꼭짓점 삼각분할의 무게중심 세분, flag 복합체)을 suspensions번 현수한 것의 변 목록 (m, 2).
+    graph flag 모드로 씁니다: analyze(E, kind="graph", graph_mode="flag", maxdim=...).
+    Sq^1 : H^(1+s) -> H^(2+s) 가 0이 아닙니다 (s = suspensions)."""
+    from itertools import combinations
+    faces = sorted({f for t in _RP2_6 for r in (1, 2, 3) for f in combinations(sorted(t), r)},
+                   key=lambda f: (len(f), f))
+    idx = {f: i for i, f in enumerate(faces)}
+    E = [(idx[a], idx[b]) for a in faces for b in faces if len(a) < len(b) and set(a) <= set(b)]
+    nv = len(faces)
+    for _ in range(int(suspensions)):
+        E += [(v, nv) for v in range(nv)] + [(v, nv + 1) for v in range(nv)]
+        nv += 2
+    return np.array(E, dtype=np.int64)
+
+
+def s2_wedge_s3_flag():
+    """S^2 v S^3 (팔면체 경계와 4차원 정축체 경계를 한 점에서 붙인 flag 복합체)의 변 목록 (m, 2).
+    F2 베티수 (1, 0, 1, 1)이 SRP^2 = rp2_flag(1)과 같고 cup product도 둘 다 0이지만 Sq^1 : H^2 -> H^3 은 0입니다."""
+    def cross(d, base):
+        vs = [0] + list(range(base, base + 2 * d - 1))       # vertex 0 shared
+        return [(vs[i], vs[j]) for i in range(2 * d) for j in range(i + 1, 2 * d) if j != i + d]
+    return np.array(cross(3, 1) + cross(4, 6), dtype=np.int64)
 
 def blobs(n=300, seed=0):
     r = np.random.default_rng(seed)

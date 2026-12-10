@@ -47,6 +47,13 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   곱할 H1 막대 쌍은 H2 바코드로 미리 고릅니다: cup 상은 H2의 부분 모듈이라 그 막대 [b, d)마다 왼쪽 끝이 같고 d 이후까지 사는
   H2 막대가 있습니다(유도 매칭). 그래서 비용이 H1 막대 수의 제곱이 아니라 출력을 따라가고, 토러스 1만 2천 점(H1 막대 3365개)의
   cup 계산이 1.7초입니다. `analyze(..., keep_edges=True)`로 PH를 계산해 두면 그때 다듬은 변을 다시 써서 다듬기도 다시 하지 않습니다.
+- **Steenrod square (Sq^k : H^n → H^(n+k))**: cup product 다음 층의 코호몰로지 연산입니다. Sq^k가 선형 사상이라 그 상
+  im(Sq^k)의 바코드를 구합니다(Lupo, Medina-Mardones, Tauzin의 Steenrod 바코드). Sq^n은 제곱 a ↦ a ⌣ a 입니다.
+  토러스와 클라인 병은 F2 베티수 (1, 2, 1), 긴 막대, cup 막대가 모두 같지만 Sq^1 : H^1 → H^2 막대는 클라인 병에만
+  생깁니다. RP^2의 현수와 S^2 ∨ S^3 은 베티수가 같고 cup product가 둘 다 0이지만 Sq^1 : H^2 → H^3 은 앞의 것에서만 0이
+  아닙니다. 코체인 공식은 Medina-Mardones의 cup-i 곱, 상의 바코드는 cup과 같은 방법(원소 순서대로 이분 탐색)으로 구하고,
+  HET로 다듬은 필트레이션(H0..H_(n+k) 보존)에서 계산합니다(`hettda/steenrod.py`, `hettda/cupbar/steenrod.py`,
+  `hettda/cupbar/flagk.py`). 클라인 병 3000점(maxmin 2699점)에서 PH 1.3초 뒤 Sq^1 0.6초입니다.
 - **국소 호몰로지 (점마다 모양)**: 점 x 근처가 몇 차원 다양체처럼 생겼는지, 분기·교차·꼭짓점 같은 특이점인지, 경계인지를
   퍼시스턴스로 봅니다. 국소 호몰로지 H_*(X, X − x)는 k차원 다양체의 안쪽 점에서 차수 k에만 F 하나, 경계 점에서 0,
   Y자 분기점에서 H1 = F², X자 교차점에서 H1 = F³, 평면을 뚫는 선의 교차점에서 (H1, H2) = (F², F)입니다.
@@ -73,9 +80,10 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     python -m hettda run big.npy --maxdim 2 --threshold 0.08 --subsample none
     python -m hettda run examples/torus.csv --maxdim 2 --cup
     python -m hettda run points.csv --local --local-centers 2000
+    python -m hettda run klein.csv --maxdim 2 --steenrod 1 1     # Sq^1 : H^1 -> H^2
 
 결과 폴더(`파일이름_tda/`)에 `diagram.csv`, `features.csv`, `summary.json`을 씁니다 (`--cup`이면 `cup.csv`,
-`--local`이면 점마다 type, score, 차수별 막대 수를 적은 `local.csv`도).
+`--local`이면 점마다 type, score, 차수별 막대 수를 적은 `local.csv`, `--steenrod K N`이면 `steenrod.csv`도).
 옵션은 `python -m hettda run -h`.
 
 ## 파이썬
@@ -91,6 +99,10 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     cp = hettda.cup_products(res)                           # cp['cup']: cup 바코드, cp['cup_factors']: 곱하는 H1 막대 둘
     lh = hettda.local_homology(res)                         # 또는 X=점구름, D=거리행렬; centers=정수면 maxmin 표본 수
     lh.types; lh.betti; lh.score                            # 점마다 '1'/'2'/'singular'/'boundary', 차수별 막대 수, 특이한 정도
+    sq = hettda.steenrod_squares(res, k=1, n=1)             # sq['sq']: im(Sq^1 : H^1 -> H^2) 바코드, sq['sq_source']: 만드는 H^1 막대
+    from hettda import samples
+    E = samples.rp2_flag(1)                                 # RP^2의 현수 (flag 복합체의 변 목록)
+    hettda.steenrod_squares(hettda.analyze(E, kind="graph", graph_mode="flag", maxdim=3), k=1, n=2)
     hettda.betti_curve(dgm, grid); hettda.landscape(dgm, grid, k=5); hettda.persistence_image(dgm, res=20)
 
 부트스트랩은 `hettda.pipeline.prepare` → `run_ph` → `hettda.bootstrap_band(prep, res, B=30)` 순서로 씁니다.
@@ -110,6 +122,11 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
 - **cup product**는 지금 F2 계수, H1 × H1 → H2 (cup-length 2)만 계산하고, 웹앱에는 아직 나오지 않습니다(파이썬·명령줄).
   계산 코드는 파이썬(numpy, scipy)입니다. `cup_products(res, min_persistence=...)`로 긴 막대끼리만 곱할 수도 있습니다(그때는
   그 막대들이 만드는 부분 모듈의 바코드). `method="reference"`는 모든 쌍을 곱하는 원래 방법으로, 대조용입니다.
+- **Steenrod square**는 F2 계수만 다룹니다. n + k ≥ 3이면 사면체 이상을 파이썬(numpy)에서 나열하므로, 다듬은 뒤에도 단체가
+  너무 많으면(기본 상한: 후보 6천만 개) 멈추고 알려 줍니다. 그때는 `threshold=`(명령줄 `--steenrod-threshold`)로 스케일을
+  낮추세요: 다듬기가 훨씬 많이 지워 SO(3) 800점의 Sq^1 : H^2 → H^3 이 상한 2.2까지 0.07초였습니다. 그 스케일에서 살아 있는
+  막대는 inf로 나옵니다. Sq^2 이상(k ≥ 2, 제곱이 아닌 것)은 공식과 코체인 수준 성질만 무작위 복합체에서 확인했고, 0이 아닌
+  예(예: ΣCP^2)로는 확인하지 않았습니다. 웹앱에는 아직 나오지 않습니다(파이썬·명령줄).
 - **국소 호몰로지**는 반지름 r 하나의 스케일로 봅니다. 특이점에서 r 안쪽의 점도 특이점으로, 경계에서 2r 안쪽의 점은 경계로
   나옵니다. 기본 r(k=8 이웃 거리의 95 백분위 × 4)은 곡선과 곡면에서, 점 간격 정도의 잡음까지 확인했습니다. 3차원 덩어리의
   안쪽 점은 기본 설정에서 'boundary'로 나옵니다: VR 복합체가 3차원 표본을 메우려면 점 간격의 몇 배 스케일이 필요해, 상대
@@ -122,13 +139,14 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     python tests/test_hettda.py
 
 정답이 알려진 모양(원, 두 원, 토러스, 구면, 주기 신호, 고리 그래프), bottleneck의 전수 대조, 모든 H1 막대의 대표 사이클,
-cup product, 국소 호몰로지(분기점·교차점·구면, 원뿔 없이 상대 사슬 복합체의 랭크로 센 베티수와 대조),
+cup product, Steenrod square(토러스·클라인 병, RP^2와 그 현수들, 모든 단계에서 F2 행렬 계산과 대조),
+국소 호몰로지(분기점·교차점·구면, 원뿔 없이 상대 사슬 복합체의 랭크로 센 베티수와 대조),
 파일 읽기, 웹 API(업로드·계산·취소·내보내기·비교)를 확인합니다.
 
 ## 구성
 
     het/        HET v55 엔진 (het.cpp, fph.cpp, hetpy.py, hetph.py) + cyc.cpp (대표 사이클)
-    hettda/     분석 코드 (pipeline, features, distances, significance, cycles, cup, local), 서버, 화면(static/)
-                cupbar/  H1 × H1 → H2 cup product 계산 (F2, 정확한 참조 구현)
+    hettda/     분석 코드 (pipeline, features, distances, significance, cycles, cup, steenrod, local), 서버, 화면(static/)
+                cupbar/  cup product (H1 × H1 → H2), 모든 차수의 flag 코호몰로지와 Steenrod square (F2, 정확)
     examples/   예제 파일
     tests/      점검 스크립트

@@ -9,6 +9,7 @@
     hettda.bottleneck(res.dgms[1], other.dgms[1])
     hettda.cup_products(res)["cup"]                   # H1 x H1 -> H2 cup product 바코드
     hettda.local_homology(res).types                  # 점마다 국소 모양: '1', '2' (다양체 차원), 'singular', 'boundary'
+    hettda.steenrod_squares(res, k=1, n=1)["sq"]      # Sq^k : H^n -> H^(n+k) 의 상 바코드 (토러스와 클라인 병을 가름)
 
 웹앱:  python -m hettda serve
 """
@@ -36,8 +37,9 @@ from .significance import bootstrap_band  # noqa: E402
 from .cycles import h1_cycle, cycle  # noqa: E402
 from .cup import cup_products  # noqa: E402
 from .local import local_homology, LocalResult  # noqa: E402
+from .steenrod import steenrod_squares  # noqa: E402
 
 __all__ = ["analyze", "Result", "prepare", "default_params", "bottleneck", "wasserstein", "betti_curve", "landscape",
            "persistence_image", "summary", "bootstrap_band", "h1_cycle", "cycle", "cup_products",
-           "local_homology", "LocalResult"]
+           "local_homology", "LocalResult", "steenrod_squares"]
 __version__ = "1.0"

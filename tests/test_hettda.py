@@ -304,6 +304,125 @@ l_r = hettda.local_homology(r_lr, centers=10)
 check("local: from an analyze() result (subsampled points), with the original row numbers",
       len(l_r.centers) == 10 and l_r.index is not None and (l_r.index == r_lr.index[l_r.centers]).all(), l_r.counts())
 
+# ---- Steenrod square Sq^k : H^n -> H^(n+k): 베티수와 cup이 같아도 갈리는 공간들
+from hettda.cupbar.flagk import FlagK  # noqa: E402
+from hettda.cupbar.steenrod import sq_terms, steenrod_persistence  # noqa: E402
+
+r_kb = hettda.analyze(samples.klein_bottle(1000), maxdim=2, keep_edges=True)
+r_to = hettda.analyze(samples.torus(1000), maxdim=2, keep_edges=True)
+check("steenrod: torus and Klein bottle have the same long bars (H1: 2, H2: 1) and one long cup bar each",
+      long_bars(r_kb.dgms[1], 0.5) == 2 and long_bars(r_to.dgms[1], 0.5) == 2 and long_bars(r_kb.dgms[2], 0.25) == 1
+      and long_bars(r_to.dgms[2], 0.25) == 1 and long_bars(hettda.cup_products(r_kb)["cup"], 0.3) == 1
+      and long_bars(hettda.cup_products(r_to)["cup"], 0.3) == 1)
+s_kb, s_to = hettda.steenrod_squares(r_kb), hettda.steenrod_squares(r_to)
+check("steenrod: Sq^1 on H^1 (a -> a u a) has one long bar for the Klein bottle, none for the torus",
+      long_bars(s_kb["sq"], 0.3) == 1 and len(s_to["sq"]) == 0 and s_kb["sq_source"][0][1] - s_kb["sq_source"][0][0] > 1,
+      f"Klein {np.round(s_kb['sq'][:2], 3).tolist()} ({s_kb['t']:.2f}s), torus {np.round(s_to['sq'][:2], 3).tolist()}")
+check("steenrod: the H^1 barcode it uses equals res.dgms[1]",
+      np.allclose(np.sort(s_kb["hn"], 0), np.sort(r_kb.dgms[1][r_kb.dgms[1][:, 1] > r_kb.dgms[1][:, 0]], 0)))
+okf = True
+fl = {}
+for name, E, n_, want in (("RP2", samples.rp2_flag(0), 1, 1), ("SRP2", samples.rp2_flag(1), 2, 1),
+                          ("S2RP2", samples.rp2_flag(2), 3, 1), ("S2 v S3", samples.s2_wedge_s3_flag(), 2, 0)):
+    r_ = hettda.analyze(E, kind="graph", graph_mode="flag", maxdim=n_ + 1)
+    sq_ = hettda.steenrod_squares(r_, k=1, n=n_)
+    fl[name] = [int(np.isinf(d[:, 1]).sum()) for d in r_.dgms]
+    okf &= int(np.isinf(sq_["sq"][:, 1]).sum()) == want and len(sq_["sq"]) == want
+check("steenrod: Sq^1 on H^1 of RP2, on H^2 of its suspension, on H^3 of the double suspension are nonzero; on H^2 of "
+      "S2 v S3 (same Betti numbers as SRP2) it is zero", okf and fl["SRP2"] == fl["S2 v S3"], fl)
+check("steenrod: the cochain formula is Alexander-Whitney for k = n and the usual cup-1 for Sq^1 on H^2",
+      sq_terms(2, 2) == [((3, 4), (0, 1))] and sorted(sq_terms(2, 1)) == [((1,), (3,)), ((2,), (0,))])
+
+
+def f2_rank_add(piv, x):
+    while x:
+        h = x.bit_length() - 1
+        if h not in piv:
+            piv[h] = x
+            return True
+        x ^= piv[h]
+    return False
+
+
+def sq_rank_dense(F, t, n_, k_):
+    """rank of Sq^k on H^n(K_t) in H^(n+k)(K_t) by dense F2 algebra, the formula on reversed vertex orders"""
+    N_ = n_ + k_
+    S_ = [[tuple(int(x) for x in s_) for s_ in F.S[d][F.v[d] <= t]] for d in range(N_ + 1)]
+    P_ = [{s_: i for i, s_ in enumerate(S_[d])} for d in range(N_ + 1)]
+
+    def cob(d, x):
+        out = 0
+        for j, s_ in enumerate(S_[d + 1]):
+            par = 0
+            for i in range(len(s_)):
+                par ^= (x >> P_[d][s_[:i] + s_[i + 1:]]) & 1
+            out |= par << j
+        return out
+    B = {}
+    for i in range(len(S_[n_ - 1])):
+        f2_rank_add(B, cob(n_ - 1, 1 << i))
+    piv, Z = {}, []
+    for i in range(len(S_[n_])):
+        img, pre = cob(n_, 1 << i), 1 << i
+        while img and (img.bit_length() - 1) in piv:
+            a_, b_ = piv[img.bit_length() - 1]
+            img, pre = img ^ a_, pre ^ b_
+        if img:
+            piv[img.bit_length() - 1] = (img, pre)
+        else:
+            Z.append(pre)
+    H = [z for z in Z if f2_rank_add(B, z)]
+    BN = {}
+    for i in range(len(S_[N_ - 1])):
+        f2_rank_add(BN, cob(N_ - 1, 1 << i))
+    r0 = len(BN)
+    for z in H:
+        x = 0
+        for j, s_ in enumerate(S_[N_]):
+            o = s_[::-1]
+            v_ = 0
+            for U0, U1 in sq_terms(n_, k_):
+                a_ = tuple(sorted(o[i] for i in range(N_ + 1) if i not in U0))
+                b_ = tuple(sorted(o[i] for i in range(N_ + 1) if i not in U1))
+                v_ ^= ((z >> P_[n_][a_]) & 1) & ((z >> P_[n_][b_]) & 1)
+            x |= v_ << j
+        f2_rank_add(BN, x)
+    return len(BN) - r0
+
+
+def coned(E, cone_at, seed):
+    """copies of the flag complex E entering over (0.5, 1], copy i coned off at cone_at[i]"""
+    rg = np.random.default_rng(seed)
+    nv0 = int(E.max()) + 1
+    rows = []
+    for i, tc in enumerate(cone_at):
+        b0 = i * (nv0 + 1)
+        rows += [(b0 + a, b0 + b, 0.5 + 0.5 * rg.random()) for a, b in E.tolist()]
+        rows += [(b0 + v, b0 + nv0, tc + 0.01 * rg.random()) for v in range(nv0)]
+        if i:
+            rows.append((0, b0, 0.3))
+    A = np.array(rows)
+    return (len(cone_at) * (nv0 + 1), A[:, 0].astype(np.int64), A[:, 1].astype(np.int64), A[:, 2])
+
+
+oko = True
+for E, n_, cones in ((samples.rp2_flag(0), 1, (2.0, 3.0)), (samples.rp2_flag(1), 2, (2.0,))):
+    nv_, r_, c_, w_ = coned(E, cones, 3)
+    sp = steenrod_persistence(edges=(r_, c_, w_), n_vertices=nv_, k=1, n=n_)
+    F_ = FlagK(nv_, r_, c_, w_, top=n_ + 1)
+    ends = sp.sq[np.isfinite(sp.sq)]
+    for t in np.unique(np.r_[np.quantile(w_, np.linspace(0, 1, 12)), ends, ends - 1e-9]):
+        oko &= sq_rank_dense(F_, t, n_, 1) == int(((sp.sq[:, 0] <= t) & (sp.sq[:, 1] > t)).sum())
+    oko &= len(sp.sq) == len(cones) and np.allclose(np.sort(sp.sq[:, 1]), np.sort(cones), atol=0.011)
+check("steenrod: barcode = rank of Sq^1 on H^n(K_t) by dense F2 algebra (formula on reversed vertex orders) at every "
+      "step; copies of RP2 / SRP2 coned off at different times give bars dying there", oko)
+X_k = samples.klein_bottle(260, seed=1)
+r_k2 = hettda.analyze(X_k, maxdim=2, threshold=1.57)
+a_ = hettda.steenrod_squares(r_k2, trim=False)
+b_ = hettda.steenrod_squares(r_k2)
+check("steenrod: HET-trimmed filtration gives the same Sq^1 barcode (H0..H2 preserved, Sq natural)",
+      len(a_["sq"]) >= 1 and np.allclose(a_["sq"], b_["sq"]), f"{a_['simplices']} -> {b_['simplices']}, {np.round(b_['sq'], 3).tolist()}")
+
 # ---- 유의성
 _, raw, prm = samples.make("circle")
 prep = pipeline.prepare(raw, prm)
