@@ -28,6 +28,7 @@ def main(argv=None):
     r.add_argument("--graph-mode", choices=["shortest", "flag"], default="shortest")
     r.add_argument("--bootstrap", type=int, default=0, help="유의성 부트스트랩 횟수 (0: 안 함)")
     r.add_argument("--alpha", type=float, default=0.05)
+    r.add_argument("--cup", action="store_true", help="H1 x H1 -> H2 cup product 바코드도 계산합니다 (cup.csv)")
     r.add_argument("--threads", type=int, default=0)
     r.add_argument("--out", default=None, help="결과 폴더 (기본: 파일이름_tda)")
     a = ap.parse_args(argv)
@@ -64,6 +65,16 @@ def main(argv=None):
     if band:
         summ["significance"] = {"alpha": a.alpha, "B": a.bootstrap, "c": band["c"],
                                 "significant_bars": [int(s.sum()) for s in band["significant"]]}
+    cp = None
+    if a.cup:
+        from .cup import cup_products
+        cp = cup_products(res, threads=a.threads)
+        with open(os.path.join(out, "cup.csv"), "w", encoding="utf-8") as f:
+            f.write("birth,death,persistence,a_birth,a_death,b_birth,b_death\n")
+            for (b, e), (fa, fb) in zip(cp["cup"], cp["cup_factors"]):
+                f.write(f"{float(b)!r},{float(e)!r},{float(e - b)!r},{fa[0]!r},{fa[1]!r},{fb[0]!r},{fb[1]!r}\n")
+        summ["cup"] = {"bars": int(len(cp["cup"])), "max_persistence": float(max((e - b for b, e in cp["cup"]), default=0.0)),
+                       "edges": cp["edges"], "kept": cp["kept"], "triangles": cp["triangles"], "t": cp["t"]}
     with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summ, f, ensure_ascii=False, indent=1)
     print(f"{res.kind}: 점 {res.n}개, 스케일 상한 {res.threshold:.6g}, 변 {res.info.get('edges', '?')}개, {res.info.get('t_total', 0):.2f}초")
@@ -75,6 +86,9 @@ def main(argv=None):
         if band:
             line += f", 유의한 막대 {int(band['significant'][k].sum())}개 (2c = {2 * band['c'][k]:.4g})"
         print(line)
+    if cp is not None:
+        top = ", ".join(f"[{b:.4g}, {e:.4g})" for b, e in cp["cup"][:3])
+        print(f"  cup H1 x H1 -> H2: 막대 {len(cp['cup'])}개 {top} (변 {cp['edges']} -> {cp['kept']}개로 다듬어 {cp['t']:.2f}초)")
     print("결과:", out)
     return 0
 

@@ -34,6 +34,20 @@ def sphere(n=600, noise=0.0, seed=0):
     return X + r.normal(0, noise, (n, 3))
 
 
+def wedge(n=800, R=1.5, r0=0.8, noise=0.0, seed=0):
+    """S2 v S1 v S1 ('미키마우스'): 반지름 R 구면의 두 극에 반지름 r0 원이 붙은 모양.
+    베티수 (1, 2, 1)이 토러스와 같지만 H1 클래스끼리의 cup product가 모두 0입니다."""
+    r = np.random.default_rng(seed)
+    nc = n // 7
+    ns = n - 2 * nc
+    S = r.normal(size=(ns, 3))
+    S = R * S / np.linalg.norm(S, axis=1, keepdims=True)
+    t1, t2 = r.uniform(0, 2 * np.pi, (2, nc))
+    A = np.c_[r0 * np.cos(t1), 0 * t1, R + r0 + r0 * np.sin(t1)]
+    B = np.c_[0 * t2, r0 * np.cos(t2), -R - r0 + r0 * np.sin(t2)]
+    return np.vstack([S, A, B]) + r.normal(0, noise, (n, 3))
+
+
 def blobs(n=300, seed=0):
     r = np.random.default_rng(seed)
     c = np.array([[0, 0], [4, 0], [2, 3.5]])

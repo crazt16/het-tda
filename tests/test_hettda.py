@@ -156,6 +156,29 @@ rb = hettda.analyze(samples.blobs(), maxdim=0)
 c0 = cycles.cycle(rb, 0, 1)
 check("cycles: H0 bar = a merging component", c0["kind"] == "component" and 50 < len(c0["vertices"]) < 200 and len(c0["edges"]) == 1, len(c0["vertices"]))
 
+# ---- cup product (H1 x H1 -> H2): 바코드가 같은 토러스와 S2 v S1 v S1 을 가른다
+def long_bars(d, at_least):
+    return int((d[:, 1] - d[:, 0] > at_least).sum())
+
+
+r_t = hettda.analyze(samples.torus(800), maxdim=2)
+r_w = hettda.analyze(samples.wedge(800), maxdim=2)
+c_t, c_w = hettda.cup_products(r_t), hettda.cup_products(r_w)
+check("cup: torus and S2 v S1 v S1 both have two long H1 bars (> 0.6) and one long H2 bar (> 0.5)",
+      long_bars(r_t.dgms[1], 0.6) == 2 and long_bars(r_w.dgms[1], 0.6) == 2 and long_bars(r_t.dgms[2], 0.5) == 1
+      and long_bars(r_w.dgms[2], 0.5) == 1)
+top2 = [tuple(map(float, x)) for x in r_t.dgms[1][:2]]
+check("cup: torus has one long cup bar, the product of its two long H1 bars",
+      len(c_t["cup"]) >= 1 and c_t["cup"][0, 1] - c_t["cup"][0, 0] > 0.3 and sorted(c_t["cup_factors"][0]) == sorted(top2),
+      np.round(c_t["cup"][:2], 3).tolist())
+check("cup: S2 v S1 v S1 has no cup bar", len(c_w["cup"]) == 0, np.round(c_w["cup"][:2], 3).tolist())
+check("cup: H1 used for the products equals the diagram", np.allclose(np.sort(c_t["h1"], 0), np.sort(r_t.dgms[1], 0)))
+r_s = hettda.analyze(samples.torus(300), maxdim=1, threshold=1.45)
+a_, b_ = hettda.cup_products(r_s, trim=True), hettda.cup_products(r_s, trim=False)
+check("cup: HET-trimmed filtration gives the same cup barcode (H0..H2 preserved -> ring preserved)",
+      np.allclose(a_["cup"], b_["cup"]) and len(a_["pairs"]) == len(b_["pairs"]),
+      f"edges {b_['kept']} -> {a_['kept']}, {b_['t']:.2f}s -> {a_['t']:.2f}s")
+
 # ---- 유의성
 _, raw, prm = samples.make("circle")
 prep = pipeline.prepare(raw, prm)

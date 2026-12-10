@@ -40,6 +40,10 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   시계열은 원래 신호 위에도 표시합니다. 정확한 대표입니다: HET로 다듬은 복합체에서 경계 행렬을 축약해
   죽음 단체의 축약된 열(b에서 태어나 d에서 죽는 사이클)을 구합니다(`het/cyc.cpp`). H1은 birth 변을 지나는 가장 짧은
   닫힌 길이 같은 조건을 만족하면 그 길을 보여 줍니다.
+- **cup product (H1 × H1 → H2)**: 두 1차 클래스의 곱이 2차 클래스를 만드는지를 퍼시스턴스로 봅니다. 결과는 곱의 상
+  im(H1 × H1 → H2)의 바코드와, 막대마다 그 막대를 만드는 두 H1 막대입니다. 토러스와 S2 ∨ S1 ∨ S1 은 바코드가 같지만
+  토러스에만 cup 막대가 생깁니다. HET로 다듬은 필트레이션(H0..H2 보존)에서 계산합니다: 다듬기의 포함 사상이 H0..H2
+  동형이라 F2 코호몰로지 환 구조도 그대로이고, 결과는 다듬기 전과 같습니다 (`hettda/cup.py`, `hettda/cupbar/`).
 - **최고 차수는 숫자로 입력**합니다 (0–8). 차수가 높을수록 단체가 급격히 늘어 오래 걸립니다.
 - **유의성**: 데이터를 복원추출로 B번 다시 뽑아 원래 다이어그램과의 bottleneck 거리 분포를 구하고, (1−α) 분위수 c에 대해
   persistence > 2c 인 막대를 유의하다고 표시합니다.
@@ -55,8 +59,10 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     python -m hettda run examples/lorenz_x.csv --embed-dim 3 --stride 4
     python -m hettda run examples/ring_edges.csv --graph-mode shortest
     python -m hettda run big.npy --maxdim 2 --threshold 0.08 --subsample none
+    python -m hettda run examples/torus.csv --maxdim 2 --cup
 
-결과 폴더(`파일이름_tda/`)에 `diagram.csv`, `features.csv`, `summary.json`을 씁니다. 옵션은 `python -m hettda run -h`.
+결과 폴더(`파일이름_tda/`)에 `diagram.csv`, `features.csv`, `summary.json`을 씁니다 (`--cup`이면 `cup.csv`도).
+옵션은 `python -m hettda run -h`.
 
 ## 파이썬
 
@@ -67,6 +73,7 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     res = hettda.analyze(edges, kind="graph")
     hettda.bottleneck(res.dgms[1], other.dgms[1]); hettda.wasserstein(a, b, q=2)
     hettda.cycle(res, 1, 0)                                 # 가장 긴 H1 막대의 대표 사이클 (dim, 막대 번호)
+    cp = hettda.cup_products(res)                           # cp['cup']: cup 바코드, cp['cup_factors']: 곱하는 H1 막대 둘
     hettda.betti_curve(dgm, grid); hettda.landscape(dgm, grid, k=5); hettda.persistence_image(dgm, res=20)
 
 부트스트랩은 `hettda.pipeline.prepare` → `run_ph` → `hettda.bootstrap_band(prep, res, B=30)` 순서로 씁니다.
@@ -83,6 +90,9 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   좌표가 없는 데이터가 3000점을 넘으면 데이터 그림은 생략합니다.
 - 막대가 3000개(Wasserstein은 1500개)를 넘는 다이어그램의 거리는 긴 막대만으로 계산하고, 그때의 오차 상한을 함께 표시합니다.
 - 최단경로 모드는 꼭짓점 6000개까지입니다.
+- **cup product**는 지금 F2 계수, H1 × H1 → H2 (cup-length 2)만 계산하고, 웹앱에는 아직 나오지 않습니다(파이썬·명령줄).
+  계산 코드는 순수 파이썬이라 짧은 H1 막대가 아주 많으면 느려집니다: `cup_products(res, min_persistence=...)`로 긴 막대끼리만
+  곱할 수 있습니다(그때는 그 막대들이 만드는 부분 모듈의 바코드).
 - 웹앱의 데이터와 결과는 서버 메모리에만 있습니다. 서버를 끄면 사라지므로 필요한 것은 내보내 두세요.
 
 ## 점검
@@ -95,6 +105,7 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
 ## 구성
 
     het/        HET v55 엔진 (het.cpp, fph.cpp, hetpy.py, hetph.py) + cyc.cpp (대표 사이클)
-    hettda/     분석 코드 (pipeline, features, distances, significance, cycles), 서버, 화면(static/)
+    hettda/     분석 코드 (pipeline, features, distances, significance, cycles, cup), 서버, 화면(static/)
+                cupbar/  H1 × H1 → H2 cup product 계산 (F2, 정확한 참조 구현)
     examples/   예제 파일
     tests/      점검 스크립트
