@@ -2011,11 +2011,7 @@ struct Ctx : CtxPre {
   int oac_events(int a, int b, double s) {
     (void)a; (void)b;
     late_fill();
-    if (late.empty()) {  // no joiner: events only from kept edges with both ends in Cs
-      int c2 = 0;
-      for (int k = rlo; k < rhi && c2 < 2; ++k) c2 += pc(Cs[k] & Kanyd[k]);
-      if (c2 < 2) return 1;
-    }
+    // certify_dyn already checked Kany when there are no late joiners.
     // v31: F, Kc and tmpS are written and read only over the active word range (v30: GW words each, cleared per
     // edge).  The late joiners lie in the words of Cs (both are taken from the rows of a and b over [rlo, rhi));
     // the range is widened to them anyway.  Cs is zero outside [rlo, rhi).
@@ -2035,7 +2031,12 @@ struct Ctx : CtxPre {
     reset_ovl();
     // ---- later changes: late joiners and kept edges with value > s inside F
     ++tst;  // join times: late joiners are stamped, every other vertex of F joined by time s
-    for (auto& L : late) { tstamp[L.first] = tst; tjoin[L.first] = L.second; }
+    double last_join = s;
+    for (auto& L : late) {
+      tstamp[L.first] = tst;
+      tjoin[L.first] = L.second;
+      last_join = std::max(last_join, L.second);
+    }
     auto tj = [&](int x) { return tstamp[x] == tst ? tjoin[x] : s; };
     // cone horizon: once a candidate w is adjacent to every vertex of the final link, the link is a cone
     // with apex w at every later time, so changes from then on need no check (and no overlay rows)
@@ -2043,10 +2044,12 @@ struct Ctx : CtxPre {
     {
       int tried = 0;
       for (int w : central) {
-        if (tried >= 3) break;
+        if (tried >= 3 || horizon <= last_join) break;
         if (w < 0 || (w >> 6) < flo || (w >> 6) >= fhi || !tb(Fm.data(), w)) continue;
         ++tried;
-        double T0 = tj(w);
+        // Every candidate needs the same maximum join time (including
+        // its own). Only neighbours reached through KB can increase it.
+        double T0 = last_join;
         bool ok = true;
         const int ww = w >> 6;
         for (int k = flo; k < fhi && ok; ++k) {
@@ -2056,16 +2059,13 @@ struct Ctx : CtxPre {
           const long long p = word_pos(w, k);
           if (p < 0) { ok = false; break; }  // members in a word that w's row does not store: not neighbours of w
           const long long o = rowb(w) + p;  // (B and KB share the layout)
-          const word bw = Bd[o], kw = KBd[o];
+          x &= ~Bd[o];  // neighbours already present at s, in one word
+          if (x & ~KBd[o]) { ok = false; break; }
           while (x) {
             int bit = __builtin_ctzll(x);
             x &= x - 1;
             int y = k * 64 + bit;
-            double tw;
-            if ((bw >> bit) & 1) tw = s;
-            else if ((kw >> bit) & 1) tw = wt(w, y);
-            else { ok = false; break; }
-            T0 = std::max(T0, std::max(tj(y), tw));
+            T0 = std::max(T0, wt(w, y));
             if (T0 >= horizon) { ok = false; break; }
           }
         }
@@ -3274,11 +3274,7 @@ struct Ctx : CtxPre {
 
   int l_oac_events(double s) {
     late_fill();
-    if (late.empty()) {  // no joiner: events only from kept edges with both ends in Cs
-      int c2 = 0;
-      for (int i = 0; i < lm && c2 < 2; ++i) c2 += tb(Kanyd, lu[i]);
-      if (c2 < 2) return 1;
-    }
+    // The caller already checked Kany when there are no late joiners.
     // the dynamic universe F = Cs + late joiners (disjoint: a joiner has a kept edge to a or b)
     lcs.assign(lu.begin(), lu.begin() + lm);
     {
@@ -4391,12 +4387,19 @@ static int het_trim_impl(int n, int M, const int* u, const int* v, const double*
     // memory stays v36's.  HET_HYB=1 still turns the hybrid on.
     const double bitset_mb = (double)total * sizeof(word) / 1048576.0;
     const bool big_sparse = sparse && bitset_mb >= 32.0;
+    // In a dense graph simultaneous edge certificates frequently depend on one another.
+    // Avoid probing the out-of-order pass here: a short probe can measure the walkers'
+    // cached answers, then switch to a much slower pass once that cache runs out.
+    const bool very_dense = (double)M >= 0.25 * (double)n * (n - 1) / 2.0;
     if (T > 1 && M > 0 && !std::getenv("HET_OOO")) {
       const char* hh = std::getenv("HET_HYB");
       if (std::getenv("HET_HYB_SEQ") || std::getenv("HET_HYB_AT") || (hh && hh[0] != '0')) hyb = true;
-      else if (!hh && M >= 65536 && !big_sparse) hyb = true;
+      else if (!hh && M >= 65536 && !big_sparse && !very_dense) hyb = true;
       if (hyb) ooo = false;
     }
+    // Each walker replays all earlier removals on its own bitset. Limit this
+    // duplication for automatic dense runs; explicit thread counts still win.
+    if (threads == 0 && very_dense && !hyb && !ooo) T = std::min(T, 4);
     if (hprof && big_sparse && !hyb)
       fprintf(stderr, "het_trim: sparse graph, bitset %.1f MB >= 32: the out-of-order pass alone (v38)\n", bitset_mb);
     if (hprof && rule_S > 0)
@@ -7278,7 +7281,7 @@ thread_local PointGrid g_pg;
 // of side thr (the same <= 3 axes of largest spread as PointGrid; ties in input order), their coordinates copied in
 // that order (all d of them, contiguous per cell); a point's pairs are then its own cell's later points and the points
 // of the neighbouring cells with larger keys, read in increasing order: so every row comes out sorted, with no sort,
-// and the threads write rows of disjoint cell ranges.  Values as pdist (pdist_euclid's sums, no fused multiply-add;
+// and the threads write disjoint rows.  Values as pdist (pdist_euclid's sums, no fused multiply-add;
 // four pairs at a time with the same operations).  het_points' coordinates were read by index (a cache miss per
 // candidate in a shuffled cloud): 200-250 ns per edge on one thread; this 25-40.  Finite coordinates and threshold
 // only (else the caller uses het_points).
@@ -7541,6 +7544,10 @@ struct SortedPoints {
       gcell.resize(n);
       for (int c = 0; c < U; ++c) for (int p = start[c]; p < start[c + 1]; ++p) gcell[p] = c;
     }
+    // Even one occupied cell can have millions of pairs. Split these by
+    // rows below, leaving the cell partition of the streaming trimmer intact.
+    if (!want_full && n >= 1024 && n < 4096 && U <= n / 32)
+      T = std::clamp(threads > 0 ? threads : (int)std::thread::hardware_concurrency(), 1, 8);
     rb.assign(T + 1, U);
     rb[0] = 0;
     for (int t = 1; t < T; ++t)  // by points
@@ -7644,6 +7651,27 @@ struct SortedPoints {
     }
   }
 
+  // In a dense cloud, interleave small blocks of rows across threads. The
+  // output offset of a row is independent of which thread counts or fills it.
+  template <class F>
+  void edge_rows(F f) const {
+    const bool split = T > 1 && start.size() - 1 <= (size_t)n / 32;
+    for_threads([&](int t) {
+      if (!split) {
+        for (int c = rb[t]; c < rb[t + 1]; ++c)
+          for (int p = start[c]; p < start[c + 1]; ++p) f(c, p);
+        return;
+      }
+      constexpr int block = 32;
+      int c = 0;
+      for (int lo = t * block; lo < n; lo += T * block)
+        for (int p = lo; p < std::min(n, lo + block); ++p) {
+          while (p >= start[c + 1]) ++c;
+          f(c, p);
+        }
+    });
+  }
+
   template <class F>
   void for_threads(F f) const {
     if (T == 1) { f(0); return; }
@@ -7664,13 +7692,10 @@ extern "C" long long het_points_sorted_count(int n, int d, const double* X, doub
   G.n = -1;
   if (!G.build(n, d, X, thr, threads)) { G.n = -1; return -1; }
   G.off.assign((size_t)n + 1, 0);
-  G.for_threads([&](int t) {
-    for (int c = G.rb[t]; c < G.rb[t + 1]; ++c)
-      for (int p = G.start[c]; p < G.start[c + 1]; ++p) {
-        long long m = 0;
-        G.row(c, p, [&](int, double) { ++m; });
-        G.off[(size_t)p + 1] = m;
-      }
+  G.edge_rows([&](int c, int p) {
+    long long m = 0;
+    G.row(c, p, [&](int, double) { ++m; });
+    G.off[(size_t)p + 1] = m;
   });
   for (int p = 0; p < n; ++p) G.off[(size_t)p + 1] += G.off[p];
   if (perm_out) std::memcpy(perm_out, G.perm.data(), sizeof(int) * (size_t)n);
@@ -7726,12 +7751,9 @@ extern "C" int het_points_order2(int n, int d, const double* X, double thr, int 
 extern "C" long long het_points_sorted_fill(int* r, int* c, double* v) {
   SortedPoints& G = g_sp;
   if (G.n < 0) return -1;
-  G.for_threads([&](int t) {
-    for (int cc = G.rb[t]; cc < G.rb[t + 1]; ++cc)
-      for (int p = G.start[cc]; p < G.start[cc + 1]; ++p) {
-        long long k = G.off[p];
-        G.row(cc, p, [&](int q, double val) { r[k] = p; c[k] = q; v[k] = val; ++k; });
-      }
+  G.edge_rows([&](int cc, int p) {
+    long long k = G.off[p];
+    G.row(cc, p, [&](int q, double val) { r[k] = p; c[k] = q; v[k] = val; ++k; });
   });
   const long long M = G.off[G.n];
   // release (the next count builds anew)
@@ -8453,7 +8475,10 @@ static long long het_mid_hints_impl(int n, int d, const double* X, long long M, 
       mine += bd < FINF;
     };
     if (grouped) {  // blocks of the Morton order, taken in turn (the dense rows cost the most)
-      const long long np = (long long)morton_rows.size(), BLK = 2048;
+      const long long np = (long long)morton_rows.size();
+      // A single dense row can have thousands of edges. Even a whole cloud
+      // smaller than the old 2048-row block may need millions of hint lookups.
+      const long long BLK = M >= 96 * np ? std::clamp(np / (8 * T), 16LL, 2048LL) : 2048;
       for (;;) {
         const long long t0 = next_blk.fetch_add(1) * BLK;
         if (t0 >= np) break;

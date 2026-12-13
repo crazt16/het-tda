@@ -476,7 +476,7 @@ def points_cells(X, size=CELL_SIZE):
 
 def trim(n, rows, cols, vals, p, mode="single", limits=(0, 0, 0, 0), threads=0, fixed=None, cells=None,
          max_halo=CELL_MAX_HALO, merge_r=CELL_MERGE_R, cell_info=None, hint=None):
-    """threads: 0 = all hardware threads (default), 1 = sequential, -k = exactly k threads even for tiny inputs.
+    """threads: 0 = automatic (default), 1 = sequential, -k = exactly k threads even for tiny inputs.
     The decisions do not depend on the thread count (v44: in every mode; v36-v43's walker segments could decide a
     rare edge otherwise, so the hybrid's result could follow its clock).
     fixed (v39): optional boolean mask; those edges are kept without a certificate (they stay in every link).

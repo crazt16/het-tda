@@ -47,6 +47,50 @@ from scipy.spatial.distance import pdist, squareform  # noqa: E402
 a = hettda.analyze(X, maxdim=1)
 b = hettda.analyze(squareform(pdist(X)), kind="distance", maxdim=1)
 check("points and distance matrix agree", all(np.allclose(np.sort(x, axis=0), np.sort(y, axis=0)) for x, y in zip(a.dgms, b.dgms)))
+
+
+def check_engine_paths():
+    rng = np.random.default_rng(607)
+    # H1 as top dimension refines ties one edge at a time. Compare entire
+    # interval pairs (including multiplicity and infinity) to cohomology.
+    for n in (9, 32, 65):
+        i, j = np.triu_indices(n, 1)
+        for levels in (1, 2, 5):
+            w = rng.integers(0, levels + 1, len(i)).astype(float)
+            m = w < levels
+            args = (n, i[m], j[m], w[m], 1)
+            ref = hetpy.ph(*args, threads=1, method="cohomology")
+            for dg in (hetpy.ph(*args, threads=1), hetpy.ph_condensed(w, n, levels - 1, 1, threads=1)):
+                for expected, actual in zip(ref, dg):
+                    np.testing.assert_array_equal(actual, expected)
+    check("tied H1: edge list and condensed vs cohomology", True)
+
+    # The two cliques stay disconnected through the last value. Adding just
+    # the bridge last makes the final merge observable in the H0-only path.
+    i, j = np.triu_indices(144, 1)
+    same = (i < 72) == (j < 72)
+    for bridge in (False, True):
+        a, b = i[same], j[same]
+        w = np.ones(len(a))
+        if bridge:
+            a, b, w = np.r_[a, 71], np.r_[b, 72], np.r_[w, 2.]
+        d0 = hetpy.ph(144, a, b, w, 0)[0]
+        np.testing.assert_array_equal(d0[:, 1], [1.] * 142 + [2. if bridge else np.inf, np.inf])
+    check("H0 buckets: disconnected and late bridge", True)
+
+    x = rng.random((1051, 3))
+    p, a, b, v = hetpy.edges_points_sorted(x, 0.9, threads=4)
+    pairs = pdist(x[p])
+    i, j = np.triu_indices(len(x), 1)
+    m = pairs <= 0.9
+    for actual, expected in zip((a, b, v), (i[m], j[m], pairs[m])):
+        np.testing.assert_array_equal(actual, expected)
+    h = [hetpy.mid_hints(x[p], a, b, 0.9, threads=t, maxdim=2) for t in (1, 4)]
+    np.testing.assert_array_equal(h[0], h[1])
+    check("dense rows: edges vs pdist and identical hints across thread counts", True)
+
+
+check_engine_paths()
 r = hettda.analyze(samples.periodic_series(), kind="timeseries", maxdim=1, embed_dim=2)
 check("periodic series: one long H1 bar", pers(r.dgms[1])[0] > 1.0 and pers(r.dgms[1])[1] < 0.2)
 E = samples.ring_graph(30, 0)

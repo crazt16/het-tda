@@ -1101,7 +1101,11 @@ struct Engine {
       i = j;
     }
   }
-  bool use_buckets() const { return fused && !std::getenv("FPH_NOBUCKET"); }
+  bool use_buckets() const {
+    // For H0 alone, Kruskal can stop at connectivity just as for condensed
+    // input. Avoid sorting the tail and allocating the per-edge clearing flags.
+    return (fused || (nowt && maxdim == 0 && in_M >= 4096)) && !std::getenv("FPH_NOBUCKET");
+  }
   void dim0(KeySet& mst) {
     const double t0 = now();
     auto& R = Rs;
@@ -1145,8 +1149,8 @@ struct Engine {
           for (size_t e = a; e < b; ++e) emit(fk(W[e]), ((uint64_t)(unsigned)V[e] << 32) | (uint64_t)(unsigned)U[e]);
         });
         tb_scatter = now() - t0;
-        bucket_tree(false);
-        if (prof) fprintf(stderr, "dim 0: %zu edges in %zu buckets | scatter %.3fs tree %.3fs (%zu buckets sorted; union-find with dimension 1)\n",
+        bucket_tree(maxdim == 0);
+        if (prof) fprintf(stderr, "dim 0: %zu edges in %zu buckets | scatter %.3fs tree %.3fs (%zu buckets sorted)\n",
                           Rs.size(), bk.size() - 1, tb_scatter, tb_tree, nb_tree);
         return;
       }
@@ -1241,8 +1245,8 @@ struct Engine {
     if (use_buckets()) {
       buckets_from_records();
       tb_scatter = now() - t0;
-      bucket_tree(false);
-      if (prof) fprintf(stderr, "dim 0: %zu edges in %zu buckets | collect+scatter %.3fs tree %.3fs (%zu buckets sorted; union-find with dimension 1)\n",
+      bucket_tree(maxdim == 0);
+      if (prof) fprintf(stderr, "dim 0: %zu edges in %zu buckets | collect+scatter %.3fs tree %.3fs (%zu buckets sorted)\n",
                         Rs.size(), bk.size() - 1, tb_scatter, tb_tree, nb_tree);
       return;
     }
@@ -1433,14 +1437,18 @@ struct Engine {
   }
   // Scatter the edges into buckets.  for_range(t, emit) calls emit(f, k) for the edges of part t (of TS),
   // in input order; [f0, f1]: the expected range of f (values outside go to the first / last bucket).
-  // Fine bins: the top 16 bits of f - f0; consecutive bins are merged into buckets of >= target edges.
+  // Fine bins: up to 16 high bits of f - f0; consecutive bins are merged into buckets of >= target edges.
   template <class ForRange>
   void bucketize(int TS, uint64_t f0, uint64_t f1, ForRange&& for_range) {
-    const int NBIN = 1 << 16;
+    // Keep the histogram small for short lists, especially repeated local
+    // calls. Only the bucket boundaries change, never the order of values.
+    const size_t entries = in_D ? (size_t)n * (n - 1) / 2 : (size_t)in_M;
+    const int bits_bin = entries < 4096 ? 8 : entries < 65536 ? 12 : 16;
+    const int NBIN = 1 << bits_bin;
     const uint64_t span = f1 > f0 ? f1 - f0 : 0;
     const int sb = span ? 64 - __builtin_clzll(span) : 0;
-    const int shb = std::max(0, sb - 16);
-    auto binof = [f0, shb](uint64_t f) -> uint32_t {
+    const int shb = std::max(0, sb - bits_bin);
+    auto binof = [f0, shb, NBIN](uint64_t f) -> uint32_t {
       if (f <= f0) return 0;
       const uint64_t x = (f - f0) >> shb;
       return x >= (uint64_t)NBIN ? (uint32_t)(NBIN - 1) : (uint32_t)x;
@@ -1567,11 +1575,13 @@ struct Engine {
         if (a == b) continue;
         uf[a] = b;
         --comps;
-        tu.push_back(x);
-        tv.push_back(y);
         if (h0_bars) {
           const double val = fval(Rs[i].f);
           if (val > 0) { odim.push_back(0); obirth.push_back(0.0); odeath.push_back(val); }
+          if (comps == 1) break;
+        } else {
+          tu.push_back(x);
+          tv.push_back(y);
         }
       }
     }
@@ -3994,9 +4004,14 @@ struct Engine {
     auto process_range = [&](size_t lo, size_t NE) {
     size_t gi = lo;
     while (gi < NE) {
-      size_t gj = gi;
+      // With no H2 clearing set to pass on, refine ties by inserting each
+      // edge followed by the triangles it completes. Every face still comes
+      // first, the complex at the end of the value is unchanged, and kill()
+      // suppresses zero-length bars. This avoids materializing and sorting
+      // potentially cubic lists of tied triangles and reuses link certificates.
+      size_t gj = gi + 1;
       const uint64_t vf = Rs[gi].f;
-      while (gj < NE && Rs[gj].f == vf) ++gj;
+      if (!top) while (gj < NE && Rs[gj].f == vf) ++gj;
       const double v = fval(vf);
       const size_t ge = gj - gi;
       if constexpr (PK) {  // v33: the index and the payload of the next edges' rows (the offsets first)

@@ -123,7 +123,7 @@ def vr_persistence(X=None, D=None, maxdim=2, threshold=None, engine="auto", trim
     threshold: largest scale (default: enclosing radius, which loses no finite bar).
     trim: force (True) or skip (False) homological edge trimming; default: maxdim >= 2.
     info: optional dict that receives timings and edge counts.
-    threads: threads for trimming and the built-in engine (0 = all hardware threads, 1 = sequential).
+    threads: threads for trimming and the built-in engine (0 = automatic, 1 = sequential).
     cells (v39): trim cell by cell (True / False; default: from 3 x hetpy.CELL_SIZE points on; the environment
     variable HET_CELLS=0|1 overrides the default).  The cells come from the coordinates when X is given, and from the
     graph alone for a distance matrix (v40; HET_CELLS_GRAPH=1: from the graph also with coordinates).  The diagrams
