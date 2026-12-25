@@ -1435,6 +1435,7 @@ struct Engine {
     sort_range(p, m);
     bk_sorted[j] = 1;
   }
+  size_t bucket_input_size = 0;
   // Scatter the edges into buckets.  for_range(t, emit) calls emit(f, k) for the edges of part t (of TS),
   // in input order; [f0, f1]: the expected range of f (values outside go to the first / last bucket).
   // Fine bins: up to 16 high bits of f - f0; consecutive bins are merged into buckets of >= target edges.
@@ -1490,6 +1491,76 @@ struct Engine {
     for (size_t b = 0; b < NB; ++b) {
       size_t s = bk[b];
       for (int t = 0; t < TS; ++t) { const size_t c = pos[(size_t)t * NB + b]; pos[(size_t)t * NB + b] = s; s += c; }
+    }
+    bucket_input_size = total;
+    // Filter-Kruskal (Osipov, Sanders & Singler): heavy edges internal to a
+    // light component can be ignored. Try one cheap split before scattering
+    // H0 records. If a few components remain, contract them in the tail.
+    // Bucket boundaries never split a tie. The prefix size affects cost only.
+    if (maxdim == 0 && total > 65536 && total > (size_t)n * 32 && !std::getenv("FPH_NOFILTER")) {
+      const size_t cut = std::lower_bound(bk.begin(), bk.end(), (size_t)n * 12) - bk.begin();
+      if (cut < NB && bk[cut] <= total / 3) {
+        Rs.resize(bk[cut]);
+        ER* dst = Rs.data();
+        par([&](int t) {
+          vector<size_t> p(pos.begin() + t * NB, pos.begin() + t * NB + cut);
+          for_range(t, [&](uint64_t f, uint64_t k) {
+            const size_t b = tab[binof(f)];
+            if (b < cut) dst[p[b]++] = ER{f, k};
+          });
+        });
+        vector<int> parent(n, -1);
+        auto root = [&](int a) {
+          while (parent[a] >= 0) {
+            if (parent[parent[a]] >= 0) parent[a] = parent[parent[a]];
+            a = parent[a];
+          }
+          return a;
+        };
+        int comps = n;
+        for (const ER& e : Rs) {
+          int a = root((int)(e.k >> 32)), b = root((int)(uint32_t)e.k);
+          if (a == b) continue;
+          if (parent[a] > parent[b]) std::swap(a, b);
+          parent[a] += parent[b];
+          parent[b] = a;
+          if (--comps == 1) break;
+        }
+        if (comps <= 64) {
+          bk.resize(cut + 1);
+          if (comps > 1) {
+            // At all later grades two light components are adjacent iff
+            // their lightest crossing edge has appeared. A missing pair
+            // stays missing. Keep an original edge for each such minimum.
+            vector<int> id(n);
+            int next = 0;
+            for (int i = 0; i < n; ++i) if (parent[i] < 0) id[i] = next++;
+            for (int i = 0; i < n; ++i) id[i] = id[root(i)];
+            const int slots = comps * comps;
+            vector<ER> mins(TS * slots, ER{~uint64_t(0), 0});
+            par([&](int t) {
+              ER* best = &mins[t * slots];
+              for_range(t, [&](uint64_t f, uint64_t k) {
+                int a = id[k >> 32], b = id[(uint32_t)k];
+                if (a == b) return;
+                if (a > b) std::swap(a, b);
+                ER& x = best[a * comps + b];
+                if (f < x.f) x = ER{f, k};
+              });
+            });
+            for (int i = 0; i < slots; ++i) {
+              ER x = mins[i];
+              for (int t = 1; t < TS; ++t)
+                if (mins[t * slots + i].f < x.f) x = mins[t * slots + i];
+              if (x.f != ~uint64_t(0)) Rs.push_back(x);
+            }
+            if (bk.back() < Rs.size()) bk.push_back(Rs.size());
+          }
+          bk_sorted.assign(bk.size() - 1, 0);
+          bucketed = true;
+          return;
+        }
+      }
     }
     Rs.resize(total);
     advise_huge(Rs.data(), total * sizeof(ER));
@@ -3816,6 +3887,10 @@ struct Engine {
   // (when ann(e) is zero after t1: t has an active older face) and it is not certified to lie in the
   // component of t1 (adjacent to t1, or to a common neighbour of t1 in L(e)).  The triangles taken are those
   // that order F takes with a non-zero vector, so the deaths and the clearing set are those of order F.
+  // In the forward H1 -> top H2 path only, clear the first triangle of a single-edge value group implicitly.
+  // Its unique longest edge is its youngest facet, and t1 = max L(e) gives that edge's oldest cofacet.
+  // This is an apparent pair (Bauer, Ripser, Lemma 3.3). Ties and all other deaths still need their keys.
+  bool implicit_first_triangle() const { return maxdim == 2 && (mode == 0 || mode == 2); }
   void forward_d1(KeySet& next, bool top) {
     double t0 = now();
     // v30: rows in the window layout.  Without adjacency rows (H_0 / H_1 fused) the windows come from the edges
@@ -3863,9 +3938,17 @@ struct Engine {
   }
   template <bool PK>
   void forward_d1_t(KeySet& next, bool top, double t0) {
-    // v33: the clearing set for dimension 2 gets one key per death, at most one per edge outside a spanning tree:
-    // sized once (no copy of the table while it grows, which was the peak of the whole run on large inputs)
-    if (!top) next.init(std::max<size_t>(16, Rs.size() > (size_t)n ? Rs.size() - (size_t)n + 1 : 16));
+    const bool implicit = implicit_first_triangle();
+    if (!top) {
+      size_t cap = Rs.size() > (size_t)n ? Rs.size() - (size_t)n + 1 : 16;
+      if (implicit) {
+        // Reserve for the remaining deaths, including tied values. The set grows if necessary.
+        size_t equal = 0;
+        for (size_t i = 1; i < Rs.size(); ++i) equal += Rs[i].f == Rs[i - 1].f;
+        cap = std::min(cap, (size_t)n / 2 + 2 * equal);
+      }
+      next.init(std::max<size_t>(16, cap));
+    }
     Lz F;
     F.use_map = false;
     EdgeMap bmap;  // birth id per edge (births only)
@@ -3952,14 +4035,14 @@ struct Engine {
       else { vs[0] = a; vs[1] = b; vs[2] = t; }
       return pack(vs, 3);
     };
-    auto kill = [&](int nf, double v, u128 key) {
+    auto kill = [&](int nf, double v, u128 key, bool clear_implicitly = false) {
       ++F.n_tau;
       const int y = F.process(fid, nf);
       if (y < 0) return;
       ++F.n_death;
       --n_alive;
       ++deaths_since;
-      if (!top) next.put(key);
+      if (!top && !clear_implicitly) next.put(key);
       if (v > F.bs[y].val) { odim.push_back(1); obirth.push_back(F.bs[y].val); odeath.push_back(v); }
     };
     auto new_birth = [&](size_t k, int a, int b, long long sab, long long sba) -> int {
@@ -3986,13 +4069,13 @@ struct Engine {
       return (i >= 0 && F.len[i] > 0) ? i : -1;
     };
     // the triangle {a, b, t}; sa, sb: the slots of word t >> 6 in rows a and b
-    auto take = [&](int eb, int a, int b, int t, double v, long long sa, long long sb) {
+    auto take = [&](int eb, int a, int b, int t, double v, long long sa, long long sb, bool clear_implicitly = false) {
       int nf = 0;
       if (eb >= 0 && F.len[eb] > 0) fid[nf++] = eb;
       const int i1 = face(a, t, sa), i2 = face(b, t, sb);
       if (i1 >= 0) fid[nf++] = i1;
       if (i2 >= 0) fid[nf++] = i2;
-      if (nf) kill(nf, v, tri_key(a, b, t));
+      if (nf) kill(nf, v, tri_key(a, b, t), clear_implicitly);
     };
     // H_0 by union-find in the same pass when fused (else the tree edges are marked in E_mst)
     vector<int> uf;
@@ -4113,9 +4196,9 @@ struct Engine {
       if (ge == 1) {
         const int a = (int)(Rs[gi].k >> 32), b = (int)(Rs[gi].k & 0xffffffffu);
         const bool tree = gtree[0];
-        if (actcnt[a] == 0 && actcnt[b] == 0 && (tree || (top && lowc[a] + lowc[b] > n))) {
+        if (actcnt[a] == 0 && actcnt[b] == 0 && (tree || ((top || implicit) && lowc[a] + lowc[b] > n))) {
           // no active edge at a or b: every triangle of e reduces ann(e) alone.  A tree edge has none
-          // (nothing happens); in the top dimension (any order) a new class dies at once when L(e) is
+          // (nothing happens); without an explicit first key a new class dies at once when L(e) is
           // not empty, which holds when |Low(a) - b| + |Low(b) - a| exceeds the n - 2 other vertices
           if (!tree) { ++n_fast; ++n_count; ++F.n_death; }
           gi = gj;
@@ -4179,11 +4262,11 @@ struct Engine {
             // tz kills the new class at once (zero persistence, nothing refers to it): no record
             ++n_fast;
             ++F.n_death;
-            if (!top) next.put(tri_key(a, b, tz));
+            if (!top && !implicit) next.put(tri_key(a, b, tz));
           } else {
             if (!tree) { eb = new_birth(gi, a, b, e_sab, e_sba); gbirth.push_back(eb); }
             ++n_first;
-            take(eb, a, b, tz, v, sza, szb);
+            take(eb, a, b, tz, v, sza, szb, implicit);
           }
           const bool aemp = eb < 0 || F.len[eb] == 0;
           if (!aemp || actcnt[a] > 0 || actcnt[b] > 0) {
@@ -4474,7 +4557,7 @@ struct Engine {
             const D1E& e = c.ed[(size_t)G.e0];
             const int a = (int)(Rs[gi].k >> 32), b = (int)(Rs[gi].k & 0xffffffffu);
             const bool tree = e.tree;
-            if (actcnt[a] == 0 && actcnt[b] == 0 && (tree || (top && e.cnt))) {
+            if (actcnt[a] == 0 && actcnt[b] == 0 && (tree || ((top || implicit) && e.cnt))) {
               if (!tree) { ++n_fast; ++n_count; ++F.n_death; }
               return;
             }
@@ -4515,11 +4598,11 @@ struct Engine {
               if (zfirst) {
                 ++n_fast;
                 ++F.n_death;
-                if (!top) next.put(tri_key(a, b, tz));
+                if (!top && !implicit) next.put(tri_key(a, b, tz));
               } else {
                 if (!tree) { eb = new_birth(gi, a, b, e.sab, e.sba); gbirth.push_back(eb); }
                 ++n_first;
-                take(eb, a, b, tz, v, sza, szb);
+                take(eb, a, b, tz, v, sza, szb, implicit);
               }
               const bool aemp = eb < 0 || F.len[eb] == 0;
               if (!aemp || actcnt[a] > 0 || actcnt[b] > 0) {
@@ -4833,6 +4916,12 @@ struct Engine {
     };
     if (bucketed) {
       const size_t NB = bk.size() - 1;
+      // A triangle with two strictly earlier edges rules out a new H1
+      // interval (the relative-neighborhood graph criterion). With no live
+      // H1, Low may be a subset of the earlier graph for this test. Defer
+      // inserting such buckets and replay before any exact step or retry.
+      size_t pending = 0;
+      const bool lazy = top && Rs.size() > 65536 && !std::getenv("FPH_NOFILTER");
       for (size_t j = 0; j < NB; ++j) {
         const size_t lo = bk[j], hi = bk[j + 1];
         if (lo == hi) continue;
@@ -4840,8 +4929,17 @@ struct Engine {
           const double q0 = prof ? now() : 0.0;
           ++n_btry;
           long long cnt = 0;
-          const bool ok = bucket_test(lo, hi, n_alive > 0, cnt);
-          if (ok) bucket_add(lo, hi);
+          bool ok = bucket_test(lo, hi, n_alive > 0, cnt);
+          if (!ok && pending < lo) {
+            bucket_add(pending, lo);
+            pending = lo;
+            cnt = 0;
+            ok = bucket_test(lo, hi, n_alive > 0, cnt);
+          }
+          if (ok && (!lazy || n_alive > 0)) {
+            bucket_add(pending, hi);
+            pending = hi;
+          }
           if (prof) tt_boring += now() - q0;
           if (ok) {
             ++n_bbuck;
@@ -4852,6 +4950,8 @@ struct Engine {
           }
         }
         const double q0 = prof ? now() : 0.0;
+        if (pending < lo) bucket_add(pending, lo);
+        pending = hi;
         if (!bk_sorted[j]) sort_bucket(j);
         const double q1 = prof ? now() : 0.0;
         process_range(lo, hi);
@@ -5151,6 +5251,29 @@ struct Engine {
       vector<GB>& gb = ch.gb;
       vector<word>& Low = S.Low;
       const size_t g0 = gb.size(), x0 = ch.lle_off.size();
+      const bool implicit = d == 2 && clr_complete && ge == 1 && implicit_first_triangle();
+      // L(e) is traversed in decreasing vertex order. Skip t1 locally, leaving the full link
+      // intact for the cofacet tests. The other H1 deaths are still in the clearing set.
+      auto triangle_births = [&](int a, int b, const int* qs, const word* L, int lo, int hi) {
+        bool first = true;
+        for (int i = hi - 1; i >= lo; --i) {
+          word w = L[i];
+          if (!w) continue;
+          if (first) {
+            w ^= word(1) << (63 - __builtin_clzll(w));
+            first = false;
+            ++ch.n_cand;
+          }
+          while (w) {
+            const int bt = 63 - __builtin_clzll(w);
+            w ^= word(1) << bt;
+            const int t = (PK ? qs[i] : i) * 64 + bt;
+            ++ch.n_cand;
+            const u128 key = ins_field(E[gi].key, t > a ? 0 : t > b ? 1 : 2, t);
+            if (!clr.hm.has(key)) gb.push_back({{v, key}, (int)gi, 0});
+          }
+        }
+      };
       // the edges with births in order, at x0..: their windows [lo, hi) (dense rows) and the words for their L'(e);
       // their births point to them (x)
       size_t lle_words = 0;
@@ -5183,6 +5306,8 @@ struct Engine {
           if (d == 1) {
             ++ch.n_cand;
             if (!clr.has(E[k].key, grp)) gb.push_back({{v, E[k].key}, (int)k, 0});
+          } else if (implicit) {
+            triangle_births(a, b, pLq, pLv, 0, lm);
           } else if (lm) {
             enum_latest_p(a, b, v, E[k].key, d - 1, pLq, pLv, lm, S.pbq.data(), S.pbv.data(), pcap, [&](const int* ws) {
               ++ch.n_cand;
@@ -5218,6 +5343,8 @@ struct Engine {
         if (d == 1) {
           ++ch.n_cand;
           if (!clr.has(E[k].key, grp)) gb.push_back({{v, E[k].key}, (int)k, 0});
+        } else if (implicit && any) {
+          triangle_births(a, b, nullptr, Ls_, lo, hi);
         } else if (any) {
           enum_latest(a, b, v, E[k].key, d - 1, Ls_, lo, hi, S.lv, [&](const int* ws) {
             ++ch.n_cand;
@@ -6141,7 +6268,11 @@ extern "C" void* fph_run_condensed(int n, const double* D, double thr, int maxdi
       if (D[idx] <= thr) { u[k] = i; v[k] = j; w[k] = D[idx]; ++k; }
   return fph_run3(n, (int)M, u.data(), v.data(), w.data(), maxdim, threads, budget, mode);
 }
-extern "C" long long fph_nedges(void* h) { return h ? (long long)((Engine*)h)->Rs.size() : -1; }
+extern "C" long long fph_nedges(void* h) {
+  if (!h) return -1;
+  const auto& e = *(Engine*)h;
+  return (long long)(e.bucketed ? e.bucket_input_size : e.Rs.size());
+}
 extern "C" void* fph_run2(int n, int M, const int* u, const int* v, const double* w, int maxdim, int threads,
                           double budget) {
   return fph_run3(n, M, u, v, w, maxdim, threads, budget, 0);

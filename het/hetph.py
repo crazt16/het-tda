@@ -143,6 +143,28 @@ def vr_persistence(X=None, D=None, maxdim=2, threshold=None, engine="auto", trim
         # v48: the points renumbered in a spatial order first (the diagrams do not depend on the numbering): the edges
         # come out several times faster, and the cells' vertices and edges lie together for the trimming
         if use_spatial_order():
+            # A connected light prefix contains a full minimum spanning tree.
+            # Its remaining edges cannot change H0, including with ties or
+            # zero distances. Never infer connectivity from the radius guess.
+            if (maxdim == 0 and not do_trim and engine in ("auto", "fph")
+                    and n >= 512 and 1 <= P.shape[1] <= 4 and 1e-120 < thr < 1e120
+                    and not os.environ.get("FPH_NOFILTER")
+                    # The web app supplies the radius explicitly. Skip small
+                    # cutoffs unlikely to benefit from building a prefix.
+                    and (threshold is None or thr >= np.ptp(P, axis=0).max() * 0.5)):
+                prefix = hetpy._h0_prefix(P, thr, threads)
+                if prefix is not None:
+                    r, c, v, total = prefix
+                    if len(v) >= n - 1:
+                        t1 = time.perf_counter()
+                        dgms = hetpy.ph(n, r, c, v, 0, threads=threads)
+                        if len(v) == total or np.count_nonzero(np.isinf(dgms[0][:, 1])) == 1:
+                            if info is not None:
+                                info.update(n=n, threshold=thr, edges=total, kept=total, engine="fph",
+                                            trimmed=False, t_edges=t1 - t0, t_trim=0.0,
+                                            t_engine=time.perf_counter() - t1, trim_stats={})
+                            return dgms
+                    del prefix, r, c, v
             if (do_trim and maxdim >= 1 and use_cells(n, cells) and hetpy.has_cells() and use_points_cells(n)
                     and os.environ.get("HET_CELLS_GRAPH", "0") == "0"):
                 # v48: large clouds by cells without their edge list (the subproblems from the coordinates)

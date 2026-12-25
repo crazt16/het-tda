@@ -10,6 +10,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import hettda  # noqa: E402
+import hetph  # noqa: E402
 import hetpy  # noqa: E402
 from hettda import cycles, features, io as tio, pipeline, samples, significance  # noqa: E402
 from hettda.distances import bottleneck, wasserstein  # noqa: E402
@@ -77,6 +78,68 @@ def check_engine_paths():
         d0 = hetpy.ph(144, a, b, w, 0)[0]
         np.testing.assert_array_equal(d0[:, 1], [1.] * 142 + [2. if bridge else np.inf, np.inf])
     check("H0 buckets: disconnected and late bridge", True)
+
+    # Force a prefix split. Test both an early spanning tree and the
+    # fallback with two components, with and without a last bridge.
+    n = 540
+    i, j = np.triu_indices(n, 1)
+    same = (i < n // 2) == (j < n // 2)
+    for bridge in (0.0, 2.0, np.inf):
+        w = np.where(same, 0.5 + 0.001 * (j - i), 4.0)
+        w[(j == i + 1) & same] = 0.25
+        w[(i == n // 2 - 1) & (j == n // 2)] = bridge
+        m = w <= 2
+        info = {}
+        expected = [0.25] * (n - 2) + ([bridge] if bridge else []) + [np.inf]
+        for d in (hetpy.ph(n, i[m], j[m], w[m], 0, threads=1),
+                  hetpy.ph_condensed(w, n, 2., 0, threads=1, info=info)):
+            np.testing.assert_array_equal(d[0][:, 1], expected)
+        assert info["edges"] == m.sum()
+    check("H0 filtering: connected prefix, missing and late bridges, input counts", True)
+
+    # The point-cloud path writes just the prefix. Include a repeated
+    # point and two separated clusters that require the full-radius retry.
+    line = np.arange(610, dtype=float)[:, None]
+    line[8] = line[9]
+    for gap in (0., 40., 5000.):
+        x = np.where(line < 300, line, line + gap)
+        info = {}
+        actual = hetph.vr_persistence(x, maxdim=0, info=info, threads=1)[0]
+        dist = pdist(x)
+        expected = hetph.vr_persistence(D=dist, maxdim=0, threshold=info["threshold"], threads=1)[0]
+        np.testing.assert_array_equal(actual, expected)
+        assert info["edges"] == np.count_nonzero(dist <= info["threshold"])
+        if hasattr(hetpy.load(), "het_h0_prefix_count"):
+            a, b, v, total = hetpy._h0_prefix(x, info["threshold"], 1)
+            assert total == info["edges"]
+            assert (len(v) == total) == (gap == 5000.)
+            partial = hetpy.ph(len(x), a, b, v, 0, threads=1)[0]
+            assert np.isinf(partial[:, 1]).sum() == (2 if gap == 40. else 1)
+    check("H0 point prefix: repeated point, separated clusters and exact input counts", True)
+
+    # A dense low-valued clique is followed by a separate, late cycle.
+    # Deferred insertions cannot hide that cycle or the diagonal killing it.
+    n = 400
+    i, j = np.triu_indices(n - 4, 1)
+    w = (j - i) / n
+    a = np.r_[i, 396, 396, 396, 397, 398]
+    b = np.r_[j, 397, 398, 399, 398, 399]
+    d = hetpy.ph(n, a, b, np.r_[w, 2., 3., 2., 2., 2.], 1, threads=1)
+    np.testing.assert_array_equal(d[1], [[2., 3.]])
+    check("H1 deferred buckets: late square with diagonal", True)
+
+    # A single-edge step can clear its first triangle implicitly. In a
+    # mixed filtration only the untied steps have that property.
+    i, j = np.triu_indices(69, 1)
+    sample = np.random.default_rng(139).uniform(size=len(i))
+    for w in (sample, np.where(i % 3 == 0, 0.35, sample), np.round(sample, 1)):
+        m = w <= 0.44
+        args = (69, i[m], j[m], w[m], 2)
+        ref = hetpy.ph(*args, threads=1, method="cohomology")
+        for t in (1, 3):
+            for actual, expected in zip(hetpy.ph(*args, threads=t), ref):
+                np.testing.assert_array_equal(actual, expected)
+    check("H2 implicit triangle clearing vs cohomology, with and without ties", True)
 
     x = rng.random((1051, 3))
     p, a, b, v = hetpy.edges_points_sorted(x, 0.9, threads=4)

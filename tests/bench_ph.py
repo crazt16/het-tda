@@ -39,6 +39,19 @@ def cases():
     yield "rounded400-H1", dict(D=np.round(pdist(cube[:400]), 1), maxdim=1)
 
 
+def filter_cases():
+    """Include both a light spanning tree and inputs that need the fallback."""
+    rng = np.random.default_rng(57)
+    x = rng.random((1800, 3))
+    for k in (0, 1):
+        yield f"dist1800-H{k}", dict(D=pdist(x), maxdim=k)
+    x[900:, 0] += 5.
+    yield "clusters1800-H0", dict(X=x, maxdim=0)
+    yield "disconnected1800-H0", dict(D=pdist(x), maxdim=0, threshold=1.8)
+    yield "raw220-H2", dict(X=rng.random((220, 3)), threshold=.36, trim=False, maxdim=2)
+    yield "grid900-H2", dict(X=np.indices((30, 30)).reshape(2, -1).T, threshold=4., maxdim=2)
+
+
 def canonical(diagrams):
     return [d[np.lexsort((d[:, 1], d[:, 0]))] for d in diagrams]
 
@@ -50,7 +63,7 @@ def compare(args):
         # alternate them outside the timed region without reloading any code.
         hetpy._lib = None
         libs.append(hetpy.load(str(path.resolve())))
-    for name, kwargs in cases():
+    for name, kwargs in (filter_cases() if args.filters else cases()):
         if args.only and name not in args.only:
             continue
         ref = None
@@ -85,6 +98,7 @@ if __name__ == "__main__":
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--threads", type=int, default=0)
     parser.add_argument("--only", nargs="+")
+    parser.add_argument("--filters", action="store_true", help="Run the extra filtering and fallback cases")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")

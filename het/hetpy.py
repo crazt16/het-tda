@@ -101,6 +101,10 @@ def load(path=None):
             _lib.het_points_sorted_count.argtypes = [ctypes.c_int, ctypes.c_int, _D, ctypes.c_double, ctypes.c_int, _I]
             _lib.het_points_sorted_fill.restype = ctypes.c_longlong
             _lib.het_points_sorted_fill.argtypes = [_I, _I, _D]
+            if hasattr(_lib, "het_h0_prefix_count"):
+                _lib.het_h0_prefix_count.restype = ctypes.c_longlong
+                _lib.het_h0_prefix_count.argtypes = [ctypes.c_int, ctypes.c_int, _D, ctypes.c_double,
+                                                     ctypes.c_double, ctypes.c_int, ctypes.POINTER(ctypes.c_longlong)]
         if hasattr(_lib, "het_points_count"):
             _lib.het_points_count.restype = ctypes.c_longlong
             _lib.het_points_count.argtypes = [ctypes.c_int, ctypes.c_int, _D, ctypes.c_double, ctypes.c_int]
@@ -244,6 +248,24 @@ def edges_points_sorted(X, thr, threads=0):
     v = np.empty(M, dtype=np.float64)
     lib.het_points_sorted_fill(r.ctypes.data_as(_I), c.ctypes.data_as(_I), v.ctypes.data_as(_D))
     return perm, r, c, v
+
+
+def _h0_prefix(X, thr, threads):
+    """Light point-cloud edges, plus the full count. Only useful if the prefix connects all points."""
+    lib = load()
+    if not hasattr(lib, "het_h0_prefix_count"):
+        return None
+    n, d = X.shape
+    # This guess only controls how often the full pass is needed.
+    radius = thr * (32.0 / n) ** (1.0 / d)
+    total = ctypes.c_longlong()
+    m = lib.het_h0_prefix_count(n, d, X.ctypes.data_as(_D), thr, radius, threads, ctypes.byref(total))
+    if m < 0:
+        return None
+    r, c = np.empty((2, m), dtype=np.int32)
+    v = np.empty(m, dtype=np.float64)
+    lib.het_points_sorted_fill(r.ctypes.data_as(_I), c.ctypes.data_as(_I), v.ctypes.data_as(_D))
+    return r, c, v, total.value
 
 
 def points_order(X, thr, threads=0):

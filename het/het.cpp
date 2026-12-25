@@ -2339,6 +2339,32 @@ struct Ctx : CtxPre {
       }
     });
   }
+  // A dominated edge stays removable if every vertex joining its link
+  // later is already adjacent to the same apex (Glisse & Pritam, SoCG
+  // 2022, shifting and trimming). Check this sufficient condition in
+  // place, without materializing the list of join events. Missing bits
+  // still get the regular test, which also considers later apex edges.
+  inline bool covered_late(int a, int b, int z, int lo, int hi) const {
+    if constexpr (PK) return false;
+    if (!dense_wt || z < 0 || lo < vlo[z] || hi > vhi[z]) return false;
+    if (!tb(Kanyd, a) && !tb(Kanyd, b)) return true;
+    const word *ba = Bd + rb0[a], *bb = Bd + rb0[b], *bz = Bd + rb0[z];
+    const word *ka = KBd + rb0[a], *kb = KBd + rb0[b];
+    int k = lo;
+#ifdef __AVX2__
+    for (; k + 4 <= hi; k += 4) {
+      auto read = [k](const word* p) { return _mm256_loadu_si256((const __m256i*)(p + k)); };
+      const __m256i u = read(ka), v = read(kb);
+      if (_mm256_testc_si256(read(bz), _mm256_or_si256(u, v))) continue;
+      const __m256i late_bits = _mm256_or_si256(_mm256_and_si256(u, _mm256_or_si256(read(bb), v)),
+                                                _mm256_and_si256(read(ba), v));
+      if (!_mm256_testc_si256(read(bz), late_bits)) return false;
+    }
+#endif
+    for (; k < hi; ++k)
+      if (((ka[k] & (bb[k] | kb[k])) | (ba[k] & kb[k])) & ~bz[k]) return false;
+    return true;
+  }
   bool certify_dyn(int e, int code, int apex, int cand2, bool recompute) {
     const int a = eu[e], b = ev[e];
     const double s = ew[e];
@@ -2350,6 +2376,7 @@ struct Ctx : CtxPre {
         // below, and store the link only when the apex misses one
         int lo = std::max(vlo[a], vlo[b]), hi = std::min(vhi[a], vhi[b]);
         if (hi < lo) hi = lo;
+        if (covered_late(a, b, apex, lo, hi)) { ++st[3]; return true; }
         collect_late(a, b, lo, hi);
         have_late = true;
         bool ok = true;
@@ -2377,6 +2404,7 @@ struct Ctx : CtxPre {
       // this check)
       int lo = std::max(vlo[a], vlo[b]), hi = std::min(vhi[a], vhi[b]);
       if (hi < lo) hi = lo;
+      if (covered_late(a, b, apex, lo, hi)) { ++st[3]; return true; }
       collect_late(a, b, lo, hi, true);
       have_late = true;  // (the same range as set_range_and_Cs below)
       bool ok = true;
@@ -7699,6 +7727,37 @@ extern "C" long long het_points_sorted_count(int n, int d, const double* X, doub
   });
   for (int p = 0; p < n; ++p) G.off[(size_t)p + 1] += G.off[p];
   if (perm_out) std::memcpy(perm_out, G.perm.data(), sizeof(int) * (size_t)n);
+  return G.off[n];
+}
+// H0 only. Count the full graph for diagnostics, but let sorted_fill write
+// just a light prefix. The caller must check connectivity and retry with
+// the full threshold if necessary. Grid and floating-point distances stay
+// identical to the ordinary path. The smaller radius only filters pairs.
+extern "C" long long het_h0_prefix_count(int n, int d, const double* X, double thr, double radius,
+                                        int threads, long long* count) {
+  SortedPoints& G = g_sp;
+  G.n = -1;
+  if (!(radius > 0 && radius < thr) || !G.build(n, d, X, thr, threads)) { G.n = -1; return -1; }
+  vector<long long> full(n, 0);
+  G.off.assign((size_t)n + 1, 0);
+  G.edge_rows([&](int c, int p) {
+    long long m = 0, light = 0;
+    G.row(c, p, [&](int, double v) { ++m; light += v <= radius; });
+    full[p] = m;
+    G.off[(size_t)p + 1] = light;
+  });
+  *count = 0;
+  for (int p = 0; p < n; ++p) {
+    *count += full[p];
+    G.off[(size_t)p + 1] += G.off[p];
+  }
+  if (G.off[n] > *count / 3) {
+    // Dense clusters often need a bridge well beyond the guessed radius.
+    // Reuse the full counts rather than paying for a large failed prefix.
+    for (int p = 0; p < n; ++p) G.off[(size_t)p + 1] = G.off[p] + full[p];
+  } else {
+    G.thr = radius;
+  }
   return G.off[n];
 }
 // v48: an edge list renumbered: vertex x becomes inv[x]; the edges written (lower end first) in the order of an edge list
