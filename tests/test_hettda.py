@@ -484,6 +484,115 @@ o_x = hettda.orientability(X=X_x, d=2, threshold=0.3)
 check("orientability: two crossing planes (a singular line) give None, not 'orientable': the frames disagree before the "
       "graph is connected", o_x["orientable"] is None and o_x["w1"] is None and o_x["valid_until"] < o_x["connected_at"],
       f"first bad triangle {o_x['valid_until']:.3g}, connected at {o_x['connected_at']:.3g}")
+# ---- 정수 비틀림
+from hettda.torsion import torsion, group_name, prime_powers, _run as _zrun  # noqa: E402
+import itertools as _it  # noqa: E402
+
+
+def z_torsion(n_, u_, v_, w_, k_, t_):
+    """H_k(K_t; Z)의 비틀림을 정의대로: 경계 행렬 D_(k+1)의 스미스 표준형 (파이썬 정수)."""
+    nb_ = [set() for _ in range(n_)]
+    for x, y, z in zip(u_.tolist(), v_.tolist(), w_.tolist()):
+        if z <= t_:
+            nb_[min(x, y)].add(max(x, y))
+    S_ = [(i,) for i in range(n_)]
+    for _ in range(k_ + 1):
+        S_ = [s_ + (j,) for s_ in S_ for j in sorted(set.intersection(*[nb_[x] for x in s_]))]
+    F_, cols = {}, []
+    for s_ in S_:
+        cols.append({F_.setdefault(s_[:i] + s_[i + 1:], len(F_)): (-1) ** i for i in range(k_ + 2)})
+    out = []
+    while cols:   # 절댓값이 가장 작은 성분으로 소거
+        cols = [c for c in cols if c]
+        if not cols:
+            break
+        j, i, p_ = min(((j, i, x) for j, c in enumerate(cols) for i, x in c.items()), key=lambda z: abs(z[2])) \
+            if not any(abs(x) == 1 for c in cols for x in c.values()) else next((j, i, x) for j, c in enumerate(cols) for i, x in c.items() if abs(x) == 1)
+        P_, clean = cols[j], True
+        for q, c in enumerate(cols):
+            if q != j and i in c:
+                f = c[i] // p_
+                for r_, x in P_.items():
+                    y = c.get(r_, 0) - f * x
+                    if y:
+                        c[r_] = y
+                    else:
+                        c.pop(r_, None)
+                clean &= i not in c
+        if not clean:
+            continue
+        rem = [r_ for r_, x in P_.items() if r_ != i and x % p_]
+        if rem:       # 행 연산: 이 행은 이 열에만 남아 있으므로 나머지만 남긴다
+            r_ = rem[0]
+            f = P_[r_] // p_
+            P_[r_] -= f * p_
+            # 행 r_ 과 i 를 바꿔 더 작은 피벗으로 계속: row_r -= f * row_i 는 다른 열을 바꾸지 않는다
+            continue
+        bad_ = next((q for q, c in enumerate(cols) if q != j and any(x % p_ for x in c.values())), None)
+        if bad_ is not None and abs(p_) > 1:
+            for r_, x in cols[bad_].items():
+                P_[r_] = P_.get(r_, 0) + x
+                if not P_[r_]:
+                    del P_[r_]
+            continue
+        cols.pop(j)
+        if abs(p_) > 1:
+            out.append(abs(p_))
+    return sorted(q for d_ in out for q in prime_powers(d_))
+
+
+def at_(iv, t_):
+    return next((q for a, b, q in iv if a <= t_ < b), [])
+
+
+check("torsion: prime powers and names", prime_powers(360) == [8, 9, 5] and group_name([2, 9, 2]) == "(Z/2)² ⊕ Z/9")
+t_rp = torsion(hettda.analyze(samples.projective_plane(), kind="distance", maxdim=2))
+lg = max(t_rp["intervals"][1], key=lambda x: x[1] - x[0])
+check("torsion: projective plane has Z/2 in H1 on one long interval", lg[2] == [2] and lg[1] - lg[0] > 0.3 and not t_rp["free"], lg)
+t_mx = torsion(hettda.analyze(samples.torsion_mix(), kind="distance", maxdim=1, threshold=1.3))
+seen_ = {q for a, b, qs in t_mx["intervals"][1] for q in qs if b - a > 0.02}
+check("torsion: Z/2, Z/3, Z/4, Z/5 and Z/9 all found in one pass, exponents included", seen_ == {2, 3, 4, 5, 9}, sorted(seen_))
+t_kb = torsion(r_kb)
+check("torsion: Klein bottle Z/2, torus none for every prime", any(q == [2] and b - a > 0.3 for a, b, q in t_kb["intervals"][1]) and torsion(r_to)["free"])
+rng_z = np.random.default_rng(4)
+bad_z, n_z = 0, 0
+for c_ in range(16):
+    base_ = samples.projective_plane(24, c_) if c_ % 2 else samples.moore_disc(3 + c_ % 4 // 2, 28, c_, nb=24)
+    k_z = 1
+    if c_ % 4 >= 2:   # 현수: 비틀림이 H2로 올라간다. 이어 붙이는 변의 값을 섞어 H1과 H2에 함께 있게 한다
+        m_z = len(base_)
+        E_z = np.full((m_z + 2, m_z + 2), 5.0)
+        E_z[:m_z, :m_z] = base_
+        X_z = rng_z.uniform(0.1, 0.9, (m_z, 2))
+        E_z[:m_z, m_z:], E_z[m_z:, :m_z] = X_z, X_z.T
+        np.fill_diagonal(E_z, 0)
+        base_, k_z = E_z, 2
+    if c_ % 3 == 0:
+        base_ = np.round(base_, 1)      # 같은 값이 많은 경우
+    r_z = hettda.analyze(base_ + 0.001 * (1 - np.eye(len(base_))), kind="distance", maxdim=k_z, threshold=2.0)
+    tz_ = torsion(r_z)
+    tn_ = torsion(r_z, trim=False)
+    bad_z += tz_["intervals"] != tn_["intervals"]
+    nz_, uz_, vz_, wz_ = cycles.edge_list(r_z)
+    for k_ in range(1, k_z + 1):
+        ends = sorted({x for a, b, _ in tz_["intervals"][k_] for x in (a, b) if np.isfinite(x)})
+        ts_ = ends[:3] + [x * (1 - 1e-9) for x in ends[:3]] + list(np.quantile(wz_, rng_z.random(3)))
+        for t_ in ts_:
+            n_z += 1
+            bad_z += at_(tz_["intervals"][k_], t_) != z_torsion(nz_, uz_, vz_, wz_, k_, t_)
+check(f"torsion: {n_z} (filtration, scale, degree) groups = Smith normal form of the full boundary matrix; trimmed = untrimmed", bad_z == 0, bad_z)
+rng_z = np.random.default_rng(5)
+A_z = rng_z.random((450, 450))
+A_z = (A_z + A_z.T) / 2
+np.fill_diagonal(A_z, 0)
+r_z = hettda.analyze(A_z, kind="distance", maxdim=1)
+t0 = time.time()
+tz_ = torsion(r_z)
+check("torsion: random distances (huge torsion bursts) finish or stop with an honest 'reached'", time.time() - t0 < 60 and (np.isinf(tz_["reached"]) or 0 < tz_["reached"] < 1),
+      (tz_["reached"], tz_["relative"] is None, round(time.time() - t0, 1)))
+s_z = __import__('hettda.structure', fromlist=['run']).run(hettda.analyze(samples.projective_plane(), kind="distance", maxdim=2), "torsion", {})
+check("torsion: web app summary is plain JSON", json.loads(json.dumps(s_z, allow_nan=False)) == s_z and s_z["dims"][0]["rows"][0]["q"] == "2")
+
 from hettda import structure  # noqa: E402
 r_pl = hettda.analyze(samples.plane_line(), maxdim=1)
 st_ = [structure.run(r_kb, "steenrod", {"k": 1, "n": 1}), structure.run(r_to, "cuplength", {}),
@@ -588,6 +697,9 @@ try:
     d = wait(m["id"], "st_status")
     check("api: structure tool (cup product of the torus)", d["st_status"] == "done" and len(d["result"]["structure"]["cup"]["bars"]) >= 1,
           d.get("st_error"))
+    call("/api/structure", {"id": m["id"], "tool": "torsion", "opts": {}})
+    d = wait(m["id"], "st_status")
+    check("api: torsion tool (torus: none, for every prime)", d["st_status"] == "done" and d["result"]["structure"]["torsion"]["free"], d.get("st_error"))
     s2 = call("/api/sample", {"name": "circle"})
     call("/api/run", {"id": s2["id"], "params": {"maxdim": 2}})
     wait(s2["id"])
