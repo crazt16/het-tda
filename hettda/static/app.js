@@ -560,7 +560,7 @@ const TOOLS = [
     opts: [["k", "k", 1, "Sqᵏ"], ["n", "n (Hⁿ에서)", 1, "Hⁿ → Hⁿ⁺ᵏ"], ["threshold", "스케일 상한", "", "비우면 PH와 같음. n+k ≥ 3이면 낮춰야 할 수 있음"]] },
   { key: "massey", name: "삼중 Massey 곱", desc: "고리 셋이 둘씩은 곱이 0인데 셋이 함께 얽힌 경우를 찾습니다 (보로메오 고리 꼴). cup 곱이 못 보는 구조입니다.",
     opts: [["min_persistence", "최소 지속", 0, "이보다 긴 H¹ 막대만 씁니다"], ["threshold", "스케일 상한", "", "비우면 PH와 같음"], ["max_alive", "동시 H¹ 상한", 14, "한 스케일에 살아 있는 H¹ 막대가 이보다 많으면 멈춥니다"]] },
-  { key: "torsion", name: "비틀림 (정수 계수)", desc: "고리를 여러 번 돌아야 비로소 메워지는 구멍(Z/2, Z/3, Z/4 …)을 모든 소수에서 한 번에 찾습니다. 없으면 바코드가 어떤 체로 계산해도 같다는 증명이 됩니다.",
+  { key: "torsion", name: "비틀림 (정수 계수)", desc: "고리를 여러 번 돌아야 비로소 메워지는 구멍(Z/2, Z/3, Z/4 …)을 모든 소수에서 한 번에 찾고, 언제 나타나 언제 사라지는지 막대로 잇습니다. 없으면 바코드가 어떤 체로 계산해도 같다는 증명이 됩니다.",
     opts: [["maxdim", "최고 차수", "", "비우면 PH와 같음"], ["threshold", "스케일 상한", "", "비우면 PH와 같음"]] },
   { key: "local", name: "국소 호몰로지", desc: "점마다 둘레가 몇 차원 다양체처럼 생겼는지 봅니다. 갈라지는 곳, 두 판이 엇갈리는 곳(특이점), 경계를 찾습니다.", needs: "geom",
     opts: [["r", "반지름 r", "", "비우면 자동 제안값"], ["eps", "스케일 eps", "", "비우면 r"], ["window", "창 (0–1)", 0.5, "창 [window·eps, eps] 내내 사는 막대만 셉니다"], ["centers", "중심점 수", "", "비우면 2000점 이하는 전부, 아니면 1000개"]] },
@@ -569,6 +569,8 @@ const TOOLS = [
 ];
 const sup = (n) => String(n).split("").map((ch) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+ch] || ch).join("");
 const sub = (n) => String(n).split("").map((ch) => "₀₁₂₃₄₅₆₇₈₉"[+ch] || ch).join("");
+const zq = (q) => "Z/" + (q.length > 14 ? `${q.slice(0, 5)}…(${q.length}자리)` : q);
+const torName = (steps) => steps.map((s) => zq(s[0])).join(" → ");
 const TYPE_NAME = { "0": "고립점", "1": "곡선", "2": "곡면", "3": "3차원", boundary: "경계", singular: "특이점" };
 const typeName = (k) => TYPE_NAME[k] || `${k}차원`;
 const typeColor = (k) => (k === "singular" ? css("--bad") : k === "boundary" ? css("--h4") : dimColor(+k || 0));
@@ -596,8 +598,8 @@ function stVerdict(t, x) {
       const part = x.reached !== null ? ` (스케일 ${fmt(x.reached)}까지만 계산)` : "";
       if (!have.length) return x.free ? `모든 소수에서 비틀림 없음 (H${sub(1)}${x.maxdim > 1 ? "–H" + sub(x.maxdim) : ""})` : "군에는 비틀림 없음, 사상에만 있음" + part;
       return have.map((d) => {
-        const qs = [...new Set(d.rows.map((g) => g.q))].sort((p, q) => p.length - q.length || (p < q ? -1 : 1));
-        return `H${sub(d.dim)}: ${qs.slice(0, 6).map((q) => "Z/" + q).join(", ")}${qs.length > 6 ? " …" : ""}`;
+        const qs = [...new Set(d.classes.map((c) => torName(c[2])))];
+        return `H${sub(d.dim)}: ${qs.slice(0, 5).join(", ")}${qs.length > 5 ? " …" : ""}`;
       }).join(" · ") + part;
     }
     case "local": return Object.entries(x.counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${typeName(k)} ${num(v)}`).join(" · ") + ` (r = ${fmt(x.r)})`;
@@ -688,14 +690,14 @@ function drawStruct() {
     const groups = [];
     for (const d of x.dims) {
       groups.push({ label: `H${sub(d.dim)}`, bars: r.dgms[d.dim] || [], col: dimColor(d.dim), faint: true, missing: d.dim >= r.dgms.length });
-      for (const g of d.rows) groups.push({ label: `Z/${g.q}` + (g.copy > 1 ? ` #${g.copy}` : ""), bars: g.bars, col: dimColor(d.dim), oneRow: true });
+      if (d.classes.length) groups.push({ label: "비틀림", bars: d.classes.map(([a, b, st]) => [a, b, st]), col: dimColor(d.dim) });
     }
     drawGroups($("#cvStruct"), groups, mx);
     const rel = x.dims.filter((d) => d.relative && d.relative.length);
     $("#stCap").textContent = (x.free ? "비틀림이 전혀 없습니다. 모든 소수에 대한 증명이므로, 이 바코드는 어떤 체로 계산해도 같습니다."
-      : "흐린 막대는 F2 바코드, 진한 줄은 정수 호몰로지에 그 비틀림이 있는 스케일입니다. 스케일마다의 군이며, 이어진 줄이 늘 같은 류라는 뜻은 아닙니다.")
+      : "흐린 막대는 F2 바코드, 진한 막대 하나는 정수 호몰로지의 비틀림 류 하나입니다. Z/9 → Z/3처럼 위수가 줄면 막대가 그 스케일부터 옅어집니다.")
       + (rel.length ? ` 계수 체에 따라 바코드가 달라질 수 있는 구간: ${rel.map((d) => `H${sub(d.dim)} ` + d.relative.slice(0, 3).map(([a, b]) => `[${fmt(a)}, ${fmt(b)})`).join(", ") + (d.relative.length > 3 ? " …" : "")).join("; ")}.` : "")
-      + (x.reached !== null ? ` 비틀림이 너무 커져 스케일 ${fmt(x.reached)}에서 멈췄습니다. 그 뒤는 알 수 없습니다.` : "");
+      + (x.reached !== null ? ` 수가 너무 커져 계산량 한도에서 멈췄습니다: 스케일 ${fmt(x.reached)}까지만 압니다.` : "");
     torsionTable(x);
   } else if (S.stTool === "local") {
     drawCounts($("#cvStruct"), x);
@@ -725,11 +727,22 @@ function drawGroups(cv, groups, mx) {
     if (!g.bars.length) { c.textAlign = "left"; c.fillText(g.missing ? "PH에서 이 차수를 계산하지 않음" : "없음", L + 4, y + Math.min(n * rowH, 14)); }
     if (g.bars.length > n && !g.oneRow) cut = true;
     for (let i = 0; i < (g.oneRow ? g.bars.length : Math.min(n, g.bars.length)); i++) {
-      const [b, d] = g.bars[i], x1 = X(b), x2 = d === null ? w - R + 8 : Math.max(X(d), x1 + 1.5), yy = y + (g.oneRow ? 0 : i * rowH) + rowH / 2;
+      const [b, d, st] = g.bars[i], x1 = X(b), x2 = d === null ? w - R + 8 : Math.max(X(d), x1 + 1.5), yy = y + (g.oneRow ? 0 : i * rowH) + rowH / 2;
       c.fillStyle = rgba(g.col, g.faint ? 0.3 : 0.95);
-      c.fillRect(x1, yy - th / 2, x2 - x1, th);
+      if (st) {                                        // 비틀림 류: 위수가 줄 때마다 옅어지고, 자리가 있으면 막대 옆에 위수를 적는다
+        st.forEach(([, a, e], j) => {
+          const s1 = X(a), s2 = e === null ? x2 : Math.max(X(e), s1 + 1.5);
+          c.globalAlpha = Math.max(0.35, 1 - 0.4 * j); c.fillRect(s1, yy - th / 2, s2 - s1, th); c.globalAlpha = 1;
+        });
+        const tx = torName(st), tw = c.measureText(tx).width + 6;
+        if (rowH >= 11) {
+          const right = d !== null && x2 + tw < w - R;
+          if (right || x1 - tw > L) { c.fillStyle = ink2; c.textAlign = right ? "left" : "right"; c.fillText(tx, right ? x2 + 6 : x1 - 6, yy + 4); c.fillStyle = rgba(g.col, 0.95); }
+        }
+      }
+      else c.fillRect(x1, yy - th / 2, x2 - x1, th);
       if (d === null) { c.beginPath(); c.moveTo(x2, yy - th / 2 - 2); c.lineTo(x2 + 6, yy); c.lineTo(x2, yy + th / 2 + 2); c.fill(); }
-      stHit.push({ x1, x2, y: yy, text: `${g.label} #${i + 1}\n[${fmt(b)}, ${fmt(d)})\npersistence ${d === null ? "∞" : fmt(d - b)}` });
+      stHit.push({ x1, x2, y: yy, text: st ? st.map(([q, a, e]) => `${zq(q)}  [${fmt(a)}, ${fmt(e)})`).join("\n") : `${g.label} #${i + 1}\n[${fmt(b)}, ${fmt(d)})\npersistence ${d === null ? "∞" : fmt(d - b)}` });
     }
     y += n * rowH + gap;
   });
@@ -748,13 +761,16 @@ function barTable(x, srcText, srcHead) {
 }
 function torsionTable(x) {
   $("#cvStructSide").hidden = true;
-  const tb = $("#stTable"), lim = 200, rows = x.dims.flatMap((d) => d.intervals.map((v) => [d.dim, ...v]));
+  const tb = $("#stTable"), lim = 200, cl = x.dims.flatMap((d) => d.classes.map((v) => [d.dim, ...v])), rows = x.dims.flatMap((d) => d.intervals.map((v) => [d.dim, ...v]));
+  const all = x.dims.reduce((s, d) => s + d.nclasses, 0), td = (v) => `<td>${v}</td>`, long = (g) => g.replace(/\d{15,}/g, (q) => `${q.slice(0, 5)}…(${q.length}자리)`);
   tb.hidden = false;
-  $("#stTitle2").textContent = "스케일마다의 비틀림";
-  tb.innerHTML = rows.length ? `<table><thead><tr><th>차수</th><th>시작</th><th>끝</th><th>비틀림</th></tr></thead><tbody>${rows.slice(0, lim).map(([k, a, b, g]) =>
-    `<tr style="cursor:default"><td>H${sub(k)}</td><td>${fmt(a)}</td><td>${fmt(b)}</td><td>${g}</td></tr>`).join("")}</tbody></table>`
-    : `<p class="hint">${x.free ? "모든 소수에서 비틀림이 없습니다." : "정수 호몰로지 군에는 비틀림이 없습니다."}</p>`;
-  $("#stCap2").textContent = rows.length > lim ? `구간 ${num(rows.length)}개 중 앞의 ${lim}개.` : rows.length ? "여기 없는 스케일에서는 비틀림이 없습니다" + (x.reached !== null ? " (계산한 범위 안에서)." : ".") : "";
+  $("#stTitle2").textContent = cl.length ? "비틀림 류" : "비틀림";
+  tb.innerHTML = !cl.length ? `<p class="hint">${x.free ? "모든 소수에서 비틀림이 없습니다." : "정수 호몰로지 군에는 비틀림이 없습니다."}</p>`
+    : `<table><thead><tr><th>차수</th><th>위수</th><th>birth</th><th>death</th><th>길이</th></tr></thead><tbody>${cl.slice(0, lim).map(([k, a, b, st]) =>
+      `<tr style="cursor:default">${td("H" + sub(k))}${td(st.map(([q, s], j) => zq(q) + (j ? ` (${fmt(s)}부터)` : "")).join("<br>→ "))}${td(fmt(a))}${td(fmt(b))}${td(b === null ? "∞" : fmt(b - a))}</tr>`).join("")}</tbody></table>
+      <h3 style="padding:16px 12px 8px">스케일마다의 군</h3><table><thead><tr><th>차수</th><th>시작</th><th>끝</th><th>비틀림</th></tr></thead><tbody>${rows.slice(0, lim).map(([k, a, b, g]) =>
+      `<tr style="cursor:default">${td("H" + sub(k))}${td(fmt(a))}${td(fmt(b))}${td(long(g))}</tr>`).join("")}</tbody></table>`;
+  $("#stCap2").textContent = (all > lim ? `류 ${num(all)}개 중 긴 것 ${lim}개. ` : "") + (rows.length ? "여기 없는 스케일에서는 비틀림이 없습니다" + (x.reached !== null ? " (계산한 범위 안에서)." : ".") : "");
 }
 function drawClMap(x) {
   $("#stTitle2").textContent = "구간마다 cup-length";

@@ -253,6 +253,31 @@ def moore_disc(m, n=150, seed=0, nb=60):
     return _maxmin(D, n, r)
 
 
+def torsion_chain(n=400, seed=0, nb=60, hole=0.4):
+    """원 하나에 원판을 4번 감아 붙이고, 극 둘레(각 hole)를 비운 사영평면도 그 원을 따라 붙인 공간의 거리행렬.
+    원의 류는 먼저 Z/4를 만들고, 빈 곳이 메워지는 스케일부터 Z/2가 됩니다."""
+    from scipy.sparse.csgraph import floyd_warshall
+    r = np.random.default_rng(seed)
+    a = 2 * np.pi * np.arange(nb) / nb
+    q, t = np.sqrt(r.random(3 * n)), r.random(3 * n) * 2 * np.pi                    # 반지름 1인 원판, 경계 길이 2pi = 원의 4배
+    X = np.c_[q * np.cos(t), q * np.sin(t)]
+    L = np.stack([np.c_[np.cos((a + 2 * np.pi * j) / 4), np.sin((a + 2 * np.pi * j) / 4)] for j in range(4)], 1)
+    z, t = r.uniform(0, np.cos(hole), 2 * n), r.random(2 * n) * 2 * np.pi               # 반지름 1/2인 반구, 경계 길이 pi = 원의 2배
+    Y = np.c_[np.sqrt(1 - z ** 2) * np.cos(t), np.sqrt(1 - z ** 2) * np.sin(t), z]
+    N = np.stack([np.c_[np.cos((a + 2 * np.pi * j) / 2), np.sin((a + 2 * np.pi * j) / 2), 0 * a] for j in range(2)], 1)
+    arc = lambda u, v: np.arccos((u @ v.T).clip(-1, 1)) / 2
+    A = np.concatenate([np.linalg.norm(X[:, None, None] - L[None], axis=3).min(2), np.minimum(arc(Y, N[:, 0]), arc(Y, N[:, 1]))])
+    C = floyd_warshall(np.linalg.norm(L[:, None, :, None] - L[None, :, None, :], axis=4).min((2, 3)))   # 원 위의 거리 (원판을 지나도 됨)
+    B = np.stack([(x + C).min(1) for x in A])
+    D = np.stack([(x + A).min(1) for x in B])
+    m = len(X)
+    D[:m, :m] = np.minimum(D[:m, :m], np.linalg.norm(X[:, None] - X[None], axis=2))
+    D[m:, m:] = np.minimum(D[m:, m:], arc(Y, Y))
+    D = np.minimum(D, D.T)
+    np.fill_diagonal(D, 0)
+    return _maxmin(D, n, r)
+
+
 def torsion_mix(seed=1):
     """서로 멀리 떨어진 다섯 조각: H_1의 비틀림 Z/2, Z/3, Z/4, Z/5, Z/9."""
     parts = [projective_plane(100, seed)] + [moore_disc(m, n, seed + m) for m, n in ((3, 150), (4, 200), (5, 250), (9, 500))]
@@ -277,6 +302,7 @@ SAMPLES = {
     "so3": ("회전 SO(3) (점 800, 9차원)", "points", lambda: so3(), {"maxdim": 3, "threshold": 2.3}),
     "rp2": ("사영평면 (점 100, 거리행렬)", "distance", lambda: projective_plane(), {"maxdim": 2}),
     "torsion_mix": ("비틀림 다섯 가지 (점 1200, 거리행렬)", "distance", lambda: torsion_mix(), {"maxdim": 1, "threshold": 1.3}),
+    "torsion_chain": ("Z/4가 Z/2로 바뀌는 공간 (점 400, 거리행렬)", "distance", lambda: torsion_chain(), {"maxdim": 1, "threshold": 1.3}),
     "periodic": ("주기 신호 시계열 (길이 800)", "timeseries", lambda: periodic_series()[:, None], {"maxdim": 1, "embed_dim": 2}),
     "lorenz": ("로렌츠 x(t) 시계열 (길이 6000)", "timeseries", lambda: lorenz()[:, None], {"maxdim": 1, "embed_dim": 3, "stride": 4}),
     "ring_graph": ("고리 네트워크 (꼭짓점 40)", "graph", lambda: ring_graph(), {"maxdim": 1}),

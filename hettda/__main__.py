@@ -36,7 +36,7 @@ def main(argv=None):
     r.add_argument("--steenrod", type=int, nargs=2, metavar=("K", "N"),
                    help="Steenrod square Sq^K : H^N -> H^(N+K) 의 상 바코드 (steenrod.csv). 예: --steenrod 1 1")
     r.add_argument("--torsion", type=int, nargs="?", const=0, metavar="MAXDIM",
-                   help="정수 계수 H1..H_MAXDIM의 비틀림, 모든 소수와 지수 (torsion.csv). MAXDIM을 비우면 --maxdim과 같음")
+                   help="정수 계수 H1..H_MAXDIM의 비틀림, 모든 소수와 지수 (torsion.csv, torsion_classes.csv). MAXDIM을 비우면 --maxdim과 같음")
     r.add_argument("--steenrod-threshold", type=float, help="Steenrod 계산의 스케일 상한 (기본: 전체)")
     r.add_argument("--cup-length", type=int, metavar="MAXDEG", help="k겹 cup product와 cup-length (차수 MAXDEG까지; cuplength.csv)")
     r.add_argument("--massey", action="store_true", help="삼중 Massey 곱의 바코드 (massey.csv)")
@@ -91,15 +91,22 @@ def main(argv=None):
                        "edges": cp["edges"], "kept": cp["kept"], "triangles": cp["triangles"], "t": cp["t"]}
     st = None
     if a.torsion is not None:
-        from .torsion import torsion, group_name
+        from .torsion import class_name, torsion
         tz = torsion(res, maxdim=a.torsion or None, threads=a.threads)
         with open(os.path.join(out, "torsion.csv"), "w", encoding="utf-8") as f:
             f.write("dim,start,end,torsion\n")
             for k, iv in tz["intervals"].items():
                 for t0_, t1_, qs in iv:
                     f.write(f"{k},{t0_!r},{t1_!r},{'+'.join(f'Z/{q}' for q in qs)}\n")
+        with open(os.path.join(out, "torsion_classes.csv"), "w", encoding="utf-8") as f:
+            f.write("dim,class,order,start,end\n")     # 류 하나가 위수가 바뀔 때마다 한 줄
+            for k, cl in tz["classes"].items():
+                for i, (_, _, st_) in enumerate(cl):
+                    for q, t0_, t1_ in st_:
+                        f.write(f"{k},{i + 1},{q},{t0_!r},{t1_!r}\n")
         summ["torsion"] = {"maxdim": tz["maxdim"], "free": tz["free"], "reached": None if np.isinf(tz["reached"]) else tz["reached"],
-                           "intervals": {f"H{k}": len(iv) for k, iv in tz["intervals"].items()}, "t": tz["t"]}
+                           "intervals": {f"H{k}": len(iv) for k, iv in tz["intervals"].items()},
+                           "classes": {f"H{k}": len(cl) for k, cl in tz["classes"].items()}, "t": tz["t"]}
     if a.steenrod:
         from .steenrod import steenrod_squares
         k_, n_ = a.steenrod
@@ -191,11 +198,12 @@ def main(argv=None):
         if tz["free"]:
             print(f"  비틀림: 모든 소수에서 없음 (H1..H{tz['maxdim']}; 바코드가 모든 체에서 같음), {tz['t']:.2f}초")
         else:
-            for k, iv in tz["intervals"].items():
-                top = sorted(iv, key=lambda x: x[0] - min(x[1], res.threshold))[:4]
-                print(f"  H{k}(Z)의 비틀림: " + (", ".join(f"{group_name(q)} [{b:.4g}, {e:.4g})" for b, e, q in top) if iv else "없음"))
+            for k, cl in tz["classes"].items():
+                print(f"  H{k}(Z)의 비틀림: " + (", ".join(
+                    f"{class_name(st_)} [{', '.join(f'{x:.4g}' for x in [b] + [s_[2] for s_ in st_])})" for b, e, st_ in cl[:5])
+                    + (f" 외 {len(cl) - 5}개" if len(cl) > 5 else "") if cl else "없음"))
             if not np.isinf(tz["reached"]):
-                print(f"  (비틀림이 너무 커져 스케일 {tz['reached']:.4g}까지만 계산)")
+                print(f"  (수가 너무 커져 계산량 한도에서 멈춤: 스케일 {tz['reached']:.4g}까지만 계산)")
     print("결과:", out)
     return 0
 

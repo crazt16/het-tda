@@ -13,6 +13,7 @@
     hettda.cup_length(res, maxdeg=3)["max"]            # k겹 cup product와 퍼시스턴트 cup-length (3-토러스: 3)
     hettda.massey_products(res)["massey"]             # 삼중 Massey 곱의 바코드 (cup이 0일 때의 다음 층)
     hettda.torsion(res)["intervals"][1]               # H_1(K_t; Z)의 비틀림: (t0, t1, [4, 9]) = Z/4 + Z/9 (모든 소수 한 번에)
+    hettda.torsion(res)["classes"][1]                 # 비틀림 류마다: (t0, t1, [(4, t0, a), (2, a, t1)]) = Z/4로 태어나 a부터 Z/2
     hettda.orientability(res)["w1"]                   # 접다발의 w1: 방향을 줄 수 없는 스케일 구간 (뫼비우스 띠)
 
 웹앱:  python -m hettda serve

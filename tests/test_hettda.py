@@ -485,7 +485,8 @@ check("orientability: two crossing planes (a singular line) give None, not 'orie
       "graph is connected", o_x["orientable"] is None and o_x["w1"] is None and o_x["valid_until"] < o_x["connected_at"],
       f"first bad triangle {o_x['valid_until']:.3g}, connected at {o_x['connected_at']:.3g}")
 # ---- 정수 비틀림
-from hettda.torsion import torsion, group_name, prime_powers, _run as _zrun  # noqa: E402
+from hettda import zlink  # noqa: E402
+from hettda.torsion import class_name, group_name, prime_powers, torsion, _run as _zrun  # noqa: E402
 import itertools as _it  # noqa: E402
 
 
@@ -554,6 +555,126 @@ seen_ = {q for a, b, qs in t_mx["intervals"][1] for q in qs if b - a > 0.02}
 check("torsion: Z/2, Z/3, Z/4, Z/5 and Z/9 all found in one pass, exponents included", seen_ == {2, 3, 4, 5, 9}, sorted(seen_))
 t_kb = torsion(r_kb)
 check("torsion: Klein bottle Z/2, torus none for every prime", any(q == [2] and b - a > 0.3 for a, b, q in t_kb["intervals"][1]) and torsion(r_to)["free"])
+t_ch = torsion(hettda.analyze(samples.torsion_chain(), kind="distance", maxdim=1, threshold=1.3))["classes"][1]
+check("torsion: a class followed across scales: Z/4 that turns into Z/2 when the capped projective plane closes",
+      len(t_ch) == 1 and class_name(t_ch[0][2]) == "Z/4 → Z/2" and t_ch[0][2][0][2] == t_ch[0][2][1][1] and t_ch[0][1] - t_ch[0][0] > 0.2, t_ch)
+
+
+def orders_(cl, t_):
+    return sorted(q for a, b, st in cl for q, x, y in st if x <= t_ < y)
+
+
+# ---- 류 잇기: H1을 마음대로 정한 복합체(원 = 생성원, 원판 = 관계식)에서 층의 랭크를 격자의 지표로 직접 구한 것과 대조
+def pres_complex(gens, rels, L=4):
+    E, n, cyc = {}, 1, []
+
+    def e(a, b, t):
+        k = (min(a, b), max(a, b))
+        E[k] = min(E.get(k, np.inf), t)
+    for t in gens:
+        vs = [0] + list(range(n, n + L - 1))
+        n += L - 1
+        cyc.append(vs)
+        for i in range(L):
+            e(vs[i], vs[(i + 1) % L], t)
+    for t, c in rels:
+        wd = [x for g, k in enumerate(c) for _ in range(abs(k)) for x in (cyc[g] if k > 0 else [0] + cyc[g][:0:-1])]
+        N = len(wd)
+        for i in range(N):
+            j = (i + 1) % N
+            for a, b in ((n + i, wd[i]), (n + i, wd[j]), (n + i, n + j), (n + N, n + i)):
+                e(a, b, t)
+        n += N + 1
+    return n, E
+
+
+def hnf_(rows):
+    rows, out = [list(r) for r in rows if any(r)], []
+    for c in range(len(rows[0]) if rows else 0):
+        nz = [r for r in rows if r[c]]
+        while len(nz) > 1:
+            p = min(nz, key=lambda r: abs(r[c]))
+            for r in nz:
+                if r is not p:
+                    q = r[c] // p[c]
+                    r[:] = [a - q * b for a, b in zip(r, p)]
+            nz = [r for r in rows if r[c]]
+        if nz:
+            rows = [r for r in rows if r is not nz[0] and any(r)]
+            out.append(abs(nz[0][c]))
+    return int(np.prod([1] + out, dtype=object))
+
+
+def ker_(R, m):
+    act = [[r[j] for r in R] + [int(i == j) for i in range(m)] for j in range(m)]
+    for c in range(len(R)):
+        nz = [r for r in act if r[c]]
+        while len(nz) > 1:
+            p = min(nz, key=lambda r: abs(r[c]))
+            for r in nz:
+                if r is not p:
+                    q = r[c] // p[c]
+                    r[:] = [a - q * b for a, b in zip(r, p)]
+            nz = [r for r in act if r[c]]
+        if nz:
+            act = [r for r in act if r is not nz[0]]
+    return [r[len(R):] for r in act]
+
+
+def saturate_(B, m):
+    if not B:
+        return []
+    K = ker_(B, m)
+    return ker_(K, m) if K else [[int(i == j) for i in range(m)] for j in range(m)]
+
+
+rng_p = np.random.default_rng(8)
+bad_p, n_p, chains, limbs = 0, 0, 0, 0
+for c_ in range(150):
+    g_ = int(rng_p.integers(1, 5))
+    gens_ = [float(x) for x in rng_p.integers(0, 6, g_)]
+    rels_ = []
+    for _ in range(int(rng_p.integers(1, 7))):
+        t_ = float(rng_p.integers(0, 12))
+        al = [i for i in range(g_) if gens_[i] <= t_]
+        if al:
+            v_ = [0] * g_
+            for i in rng_p.choice(al, int(rng_p.integers(1, min(3, len(al)) + 1)), replace=False):
+                v_[i] = int(rng_p.choice([1, -1, 2, -2, 3, 4, -4, 6, 8, 9, -9, 5, 12, 27]))
+            rels_.append((t_, v_))
+    if not rels_:
+        continue
+    n_, E_ = pres_complex(gens_, rels_)
+    ed_ = sorted((t, a, b) for (a, b), t in E_.items())
+    a_ = [np.ascontiguousarray(np.array([x[i] for x in ed_], dt)) for i, dt in ((1, np.int32), (2, np.int32), (0, float))]
+    ev_ = _zrun(n_, a_[0], a_[1], a_[2], 1, 10 ** 7, 10 ** 9)[3]
+    cl_, bs_ = zlink.link([(t, ds, M) for _, t, _, ds, M in ev_], np.inf)
+    chains += any(len(set(e)) > 1 for _, _, e in cl_)
+    ts_ = sorted(set(gens_) | {t for t, _ in rels_})
+    B_ = {t: [c for x, c in rels_ if x <= t] for t in ts_}
+    S_t = {t: saturate_(B_[t], g_) for t in ts_}
+    for s_ in ts_:
+        for t_ in ts_:
+            if s_ > t_:
+                continue
+            for p in sorted({2, 3, 5} | set(bs_)):
+                for j in range(6):   # im(L_j(s) -> L_j(t))의 차원 = [p^j T_s + p^(j+1) T_t + B_t : p^(j+1) T_t + B_t]의 p-지수
+                    l2 = [[p ** (j + 1) * x for x in r] for r in S_t[t_]] + B_[t_]
+                    q, k = hnf_(l2) // hnf_(l2 + [[p ** j * x for x in r] for r in S_t[s_]]), 0
+                    while q > 1:
+                        q //= p
+                        k += 1
+                    n_p += 1
+                    bad_p += k != sum(pp == p and b <= s_ and len(e) > j and e[j] > t_ for pp, b, e in cl_)
+check(f"torsion: linking across scales = ranks of p^j T_s -> p^j T_t / p^(j+1) T_t, {n_p} ranks, {chains} complexes whose classes change order",
+      bad_p == 0 and chains > 5, bad_p)
+q1_, q2_ = 1000000007, 1000000000039          # 나눌 수 없는 큰 수: 서로소 수로만 다뤄도 같은 답
+big1, big2 = (1 << 89) - 1, (1 << 107) - 1
+check("torsion: factoring (Pollard rho) and the unfactored fallback", zlink.coprime_base([q1_ * q2_, 4 * q1_ ** 3]) == [2, q1_, q2_]
+      and zlink.coprime_base([big1 * big2]) == [big1 * big2]
+      and zlink.link([(0., [big1 * big2], [[]]), (1., [big1], [[1]])], 2.) == ([(big1, 0., [2.]), (big2, 0., [1.])], [big1, big2])
+      and zlink.link([(0., [big1 * big2], [[]]), (1., [big1 * big2], [[big1]])], 2.)
+      == ([(big1, 0., [1.]), (big2, 0., [2.]), (big1, 1., [2.])], [big1, big2]))
 rng_z = np.random.default_rng(4)
 bad_z, n_z = 0, 0
 for c_ in range(16):
@@ -572,7 +693,7 @@ for c_ in range(16):
     r_z = hettda.analyze(base_ + 0.001 * (1 - np.eye(len(base_))), kind="distance", maxdim=k_z, threshold=2.0)
     tz_ = torsion(r_z)
     tn_ = torsion(r_z, trim=False)
-    bad_z += tz_["intervals"] != tn_["intervals"]
+    bad_z += tz_["intervals"] != tn_["intervals"] or tz_["classes"] != tn_["classes"]
     nz_, uz_, vz_, wz_ = cycles.edge_list(r_z)
     for k_ in range(1, k_z + 1):
         ends = sorted({x for a, b, _ in tz_["intervals"][k_] for x in (a, b) if np.isfinite(x)})
@@ -580,7 +701,8 @@ for c_ in range(16):
         for t_ in ts_:
             n_z += 1
             bad_z += at_(tz_["intervals"][k_], t_) != z_torsion(nz_, uz_, vz_, wz_, k_, t_)
-check(f"torsion: {n_z} (filtration, scale, degree) groups = Smith normal form of the full boundary matrix; trimmed = untrimmed", bad_z == 0, bad_z)
+            bad_z += at_(tz_["intervals"][k_], t_) != orders_(tz_["classes"][k_], t_)
+check(f"torsion: {n_z} (filtration, scale, degree) groups = Smith normal form of the full boundary matrix = the classes alive; trimmed = untrimmed", bad_z == 0, bad_z)
 rng_z = np.random.default_rng(5)
 A_z = rng_z.random((450, 450))
 A_z = (A_z + A_z.T) / 2
@@ -588,10 +710,14 @@ np.fill_diagonal(A_z, 0)
 r_z = hettda.analyze(A_z, kind="distance", maxdim=1)
 t0 = time.time()
 tz_ = torsion(r_z)
-check("torsion: random distances (huge torsion bursts) finish or stop with an honest 'reached'", time.time() - t0 < 60 and (np.isinf(tz_["reached"]) or 0 < tz_["reached"] < 1),
-      (tz_["reached"], tz_["relative"] is None, round(time.time() - t0, 1)))
+mx_ = max((q for a, b, qs in tz_["intervals"][1] for q in qs), default=0)
+check("torsion: 450 random distances (numbers far beyond 64 bits on the way) computed to the end", np.isinf(tz_["reached"])
+      and all(qs == orders_(tz_["classes"][1], a) for a, b, qs in tz_["intervals"][1]) and mx_ > 10 ** 5, (mx_, round(time.time() - t0, 1)))
+tb_ = torsion(r_z, budget=10 ** 6)
+check("torsion: a small budget stops with an honest 'reached', right up to there", 0 < tb_["reached"] < 1 and not tb_["free"]
+      and tb_["intervals"][1] == [(a, min(b, tb_["reached"]), q) for a, b, q in tz_["intervals"][1] if a < tb_["reached"]], tb_["reached"])
 s_z = __import__('hettda.structure', fromlist=['run']).run(hettda.analyze(samples.projective_plane(), kind="distance", maxdim=2), "torsion", {})
-check("torsion: web app summary is plain JSON", json.loads(json.dumps(s_z, allow_nan=False)) == s_z and s_z["dims"][0]["rows"][0]["q"] == "2")
+check("torsion: web app summary is plain JSON", json.loads(json.dumps(s_z, allow_nan=False)) == s_z and s_z["dims"][0]["classes"][0][2][0][0] == "2")
 
 from hettda import structure  # noqa: E402
 r_pl = hettda.analyze(samples.plane_line(), maxdim=1)

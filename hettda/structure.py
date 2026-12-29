@@ -98,21 +98,11 @@ def run(res, tool, opts=None):
         lim, dims = 3000, []
         for k in range(1, r["maxdim"] + 1):
             iv = r["intervals"][k]
-            # 그림용 막대: (Z/q, 몇 번째 것)마다 그만큼의 Z/q가 있는 스케일 구간
-            rows = {}
-            for a, b, qs in iv:
-                for q in set(qs):
-                    for c in range(qs.count(q)):
-                        L = rows.setdefault((q, c), [])
-                        if L and L[-1][1] == a:
-                            L[-1][1] = b
-                        else:
-                            L.append([a, b])
             longest = sorted(iv, key=lambda x: -(min(x[1], res.threshold) - x[0]))[:lim]
             dims.append({"dim": k, "count": len(iv), "cut": len(iv) > lim,
                          "intervals": [[float(a), _f(b), group_name(q)] for a, b, q in sorted(longest, key=lambda x: x[0])],
-                         "rows": [{"q": str(q), "copy": c + 1, "bars": _bars(sorted(L, key=lambda x: x[0] - x[1]))}
-                                  for (q, c), L in sorted(rows.items(), key=lambda kv: (kv[0][1], kv[0][0]))[:40]],
+                         "classes": [[float(a), _f(b), [[str(q), float(x), _f(y)] for q, x, y in st]] for a, b, st in r["classes"][k][:lim]],
+                         "nclasses": len(r["classes"][k]),
                          "relative": None if r["relative"] is None else _bars(r["relative"][k])})
         return {"tool": tool, "dims": dims, "free": bool(r["free"]), "reached": _f(r["reached"]), "maxdim": r["maxdim"],
                 "edges": r["edges"], "kept": r["kept"], "simplices": r["simplices"], "t": r["t"], "threshold": thr}
