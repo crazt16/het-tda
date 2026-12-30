@@ -101,9 +101,10 @@ def run(res, tool, opts=None):
             longest = sorted(iv, key=lambda x: -(min(x[1], res.threshold) - x[0]))[:lim]
             dims.append({"dim": k, "count": len(iv), "cut": len(iv) > lim,
                          "intervals": [[float(a), _f(b), group_name(q)] for a, b, q in sorted(longest, key=lambda x: x[0])],
-                         "classes": [[float(a), _f(b), [[str(q), float(x), _f(y)] for q, x, y in st]] for a, b, st in r["classes"][k][:lim]],
+                         "classes": [[float(a), _f(b), [[str(q), float(x), _f(y)] for q, x, y in st]] + [None if into is None else [_f(into[0])] + [None if z is None else str(z) for z in into[1:]]]
+                                     for a, b, st, into in r["classes"][k][:lim]],
                          "nclasses": len(r["classes"][k]),
-                         "relative": None if r["relative"] is None else _bars(r["relative"][k])})
+                         "relative": _bars(r["relative"][k]), "unsure": _bars(r["unsure"][k])})
         return {"tool": tool, "dims": dims, "free": bool(r["free"]), "reached": _f(r["reached"]), "maxdim": r["maxdim"],
                 "edges": r["edges"], "kept": r["kept"], "simplices": r["simplices"], "t": r["t"], "threshold": thr}
     raise ValueError("알 수 없는 도구입니다.")

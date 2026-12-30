@@ -278,6 +278,26 @@ def torsion_chain(n=400, seed=0, nb=60, hole=0.4):
     return _maxmin(D, n, r)
 
 
+def torsion_into():
+    """원 y, z와 원판들을 정해 둔 스케일에 붙인 복합체의 거리행렬: 3y = 0 (0.2), y = 3z (0.3), 3z = 0 (0.45), z = 0 (0.6).
+    y가 만든 Z/3은 0.3에 z의 Z/9 안으로 들어가 3배가 되고, 0.45에 정말 사라집니다."""
+    E, n, circles = {}, 7, [[0, 1, 2, 3], [0, 4, 5, 6]]
+    discs = [(0.2, circles[0] * 3), (0.3, circles[0] + [0, 6, 5, 4] * 3), (0.45, circles[1] * 3), (0.6, circles[1])]
+    for c in circles:
+        E.update({(a, b): 0.1 for a, b in zip(c, c[1:] + c[:1])})
+    for t, w in discs:                 # 경계를 w를 따라 붙인 원판: 고리 하나를 두르고 가운데 점으로 메운다
+        m = len(w)
+        for i in range(m):
+            j = (i + 1) % m
+            E.update({(n + i, w[i]): t, (n + i, w[j]): t, (n + i, n + j): t, (n + i, n + m): t})
+        n += m + 1
+    D = np.full((n, n), 1.0)
+    for (a, b), t in E.items():
+        D[a, b] = D[b, a] = min(D[a, b], t)
+    np.fill_diagonal(D, 0)
+    return D
+
+
 def torsion_mix(seed=1):
     """서로 멀리 떨어진 다섯 조각: H_1의 비틀림 Z/2, Z/3, Z/4, Z/5, Z/9."""
     parts = [projective_plane(100, seed)] + [moore_disc(m, n, seed + m) for m, n in ((3, 150), (4, 200), (5, 250), (9, 500))]
@@ -302,6 +322,7 @@ SAMPLES = {
     "so3": ("회전 SO(3) (점 800, 9차원)", "points", lambda: so3(), {"maxdim": 3, "threshold": 2.3}),
     "rp2": ("사영평면 (점 100, 거리행렬)", "distance", lambda: projective_plane(), {"maxdim": 2}),
     "torsion_mix": ("비틀림 다섯 가지 (점 1200, 거리행렬)", "distance", lambda: torsion_mix(), {"maxdim": 1, "threshold": 1.3}),
+    "torsion_into": ("Z/3이 Z/9 안으로 들어가는 복합체 (꼭짓점 55, 거리행렬)", "distance", lambda: torsion_into(), {"maxdim": 1, "threshold": 0.8}),
     "torsion_chain": ("Z/4가 Z/2로 바뀌는 공간 (점 400, 거리행렬)", "distance", lambda: torsion_chain(), {"maxdim": 1, "threshold": 1.3}),
     "periodic": ("주기 신호 시계열 (길이 800)", "timeseries", lambda: periodic_series()[:, None], {"maxdim": 1, "embed_dim": 2}),
     "lorenz": ("로렌츠 x(t) 시계열 (길이 6000)", "timeseries", lambda: lorenz()[:, None], {"maxdim": 1, "embed_dim": 3, "stride": 4}),

@@ -570,7 +570,9 @@ const TOOLS = [
 const sup = (n) => String(n).split("").map((ch) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+ch] || ch).join("");
 const sub = (n) => String(n).split("").map((ch) => "₀₁₂₃₄₅₆₇₈₉"[+ch] || ch).join("");
 const zq = (q) => "Z/" + (q.length > 14 ? `${q.slice(0, 5)}…(${q.length}자리)` : q);
-const torName = (steps) => steps.map((s) => zq(s[0])).join(" → ");
+// into: 직합 성분이기를 그친 뒤 다른 류의 몇 배로 남는지 [정말 사라지는 때, 배수, 그 류의 위수]
+const torInto = (into) => (into[1] === null ? "다른 류의 배수" : `${zq(into[2])}의 ${into[1].length > 14 ? "배수" : into[1] + "배"}`);
+const torName = (steps, into) => steps.map((s) => zq(s[0])).concat(into ? [torInto(into)] : []).join(" → ");
 const TYPE_NAME = { "0": "고립점", "1": "곡선", "2": "곡면", "3": "3차원", boundary: "경계", singular: "특이점" };
 const typeName = (k) => TYPE_NAME[k] || `${k}차원`;
 const typeColor = (k) => (k === "singular" ? css("--bad") : k === "boundary" ? css("--h4") : dimColor(+k || 0));
@@ -598,7 +600,7 @@ function stVerdict(t, x) {
       const part = x.reached !== null ? ` (스케일 ${fmt(x.reached)}까지만 계산)` : "";
       if (!have.length) return x.free ? `모든 소수에서 비틀림 없음 (H${sub(1)}${x.maxdim > 1 ? "–H" + sub(x.maxdim) : ""})` : "군에는 비틀림 없음, 사상에만 있음" + part;
       return have.map((d) => {
-        const qs = [...new Set(d.classes.map((c) => torName(c[2])))];
+        const qs = [...new Set(d.classes.map((c) => torName(c[2], c[3])))];
         return `H${sub(d.dim)}: ${qs.slice(0, 5).join(", ")}${qs.length > 5 ? " …" : ""}`;
       }).join(" · ") + part;
     }
@@ -690,13 +692,14 @@ function drawStruct() {
     const groups = [];
     for (const d of x.dims) {
       groups.push({ label: `H${sub(d.dim)}`, bars: r.dgms[d.dim] || [], col: dimColor(d.dim), faint: true, missing: d.dim >= r.dgms.length });
-      if (d.classes.length) groups.push({ label: "비틀림", bars: d.classes.map(([a, b, st]) => [a, b, st]), col: dimColor(d.dim) });
+      if (d.classes.length) groups.push({ label: "비틀림", bars: d.classes.map(([a, b, st, into]) => [a, into ? into[0] : b, st, into, b]), col: dimColor(d.dim) });
     }
     drawGroups($("#cvStruct"), groups, mx);
-    const rel = x.dims.filter((d) => d.relative && d.relative.length);
+    const rel = x.dims.filter((d) => d.relative.length), uns = x.dims.reduce((s, d) => s + d.unsure.length, 0);
     $("#stCap").textContent = (x.free ? "비틀림이 전혀 없습니다. 모든 소수에 대한 증명이므로, 이 바코드는 어떤 체로 계산해도 같습니다."
-      : "흐린 막대는 F2 바코드, 진한 막대 하나는 정수 호몰로지의 비틀림 류 하나입니다. Z/9 → Z/3처럼 위수가 줄면 막대가 그 스케일부터 옅어집니다.")
+      : "흐린 막대는 F2 바코드, 진한 막대 하나는 정수 호몰로지의 비틀림 류 하나입니다. Z/9 → Z/3처럼 위수가 줄면 막대가 그 스케일부터 옅어지고, 다른 류의 배수로 들어가면 정말 사라질 때까지 가는 선으로 이어집니다.")
       + (rel.length ? ` 계수 체에 따라 바코드가 달라질 수 있는 구간: ${rel.map((d) => `H${sub(d.dim)} ` + d.relative.slice(0, 3).map(([a, b]) => `[${fmt(a)}, ${fmt(b)})`).join(", ") + (d.relative.length > 3 ? " …" : "")).join("; ")}.` : "")
+      + (uns ? ` 수가 너무 커서 그런지 가리지 못한 곳이 ${uns}군데 있습니다.` : "")
       + (x.reached !== null ? ` 수가 너무 커져 계산량 한도에서 멈췄습니다: 스케일 ${fmt(x.reached)}까지만 압니다.` : "");
     torsionTable(x);
   } else if (S.stTool === "local") {
@@ -727,14 +730,15 @@ function drawGroups(cv, groups, mx) {
     if (!g.bars.length) { c.textAlign = "left"; c.fillText(g.missing ? "PH에서 이 차수를 계산하지 않음" : "없음", L + 4, y + Math.min(n * rowH, 14)); }
     if (g.bars.length > n && !g.oneRow) cut = true;
     for (let i = 0; i < (g.oneRow ? g.bars.length : Math.min(n, g.bars.length)); i++) {
-      const [b, d, st] = g.bars[i], x1 = X(b), x2 = d === null ? w - R + 8 : Math.max(X(d), x1 + 1.5), yy = y + (g.oneRow ? 0 : i * rowH) + rowH / 2;
+      const [b, d, st, into, b1] = g.bars[i], x1 = X(b), x2 = d === null ? w - R + 8 : Math.max(X(d), x1 + 1.5), yy = y + (g.oneRow ? 0 : i * rowH) + rowH / 2;
       c.fillStyle = rgba(g.col, g.faint ? 0.3 : 0.95);
       if (st) {                                        // 비틀림 류: 위수가 줄 때마다 옅어지고, 자리가 있으면 막대 옆에 위수를 적는다
         st.forEach(([, a, e], j) => {
           const s1 = X(a), s2 = e === null ? x2 : Math.max(X(e), s1 + 1.5);
           c.globalAlpha = Math.max(0.35, 1 - 0.4 * j); c.fillRect(s1, yy - th / 2, s2 - s1, th); c.globalAlpha = 1;
         });
-        const tx = torName(st), tw = c.measureText(tx).width + 6;
+        if (into) c.fillRect(X(b1), yy - 1, Math.max(x2 - X(b1), 1.5), 2);
+        const tx = torName(st, into), tw = c.measureText(tx).width + 6;
         if (rowH >= 11) {
           const right = d !== null && x2 + tw < w - R;
           if (right || x1 - tw > L) { c.fillStyle = ink2; c.textAlign = right ? "left" : "right"; c.fillText(tx, right ? x2 + 6 : x1 - 6, yy + 4); c.fillStyle = rgba(g.col, 0.95); }
@@ -742,7 +746,7 @@ function drawGroups(cv, groups, mx) {
       }
       else c.fillRect(x1, yy - th / 2, x2 - x1, th);
       if (d === null) { c.beginPath(); c.moveTo(x2, yy - th / 2 - 2); c.lineTo(x2 + 6, yy); c.lineTo(x2, yy + th / 2 + 2); c.fill(); }
-      stHit.push({ x1, x2, y: yy, text: st ? st.map(([q, a, e]) => `${zq(q)}  [${fmt(a)}, ${fmt(e)})`).join("\n") : `${g.label} #${i + 1}\n[${fmt(b)}, ${fmt(d)})\npersistence ${d === null ? "∞" : fmt(d - b)}` });
+      stHit.push({ x1, x2, y: yy, text: st ? st.map(([q, a, e]) => `${zq(q)}  [${fmt(a)}, ${fmt(e)})`).concat(into ? [`${torInto(into)}  [${fmt(b1)}, ${fmt(d)})`] : []).join("\n") : `${g.label} #${i + 1}\n[${fmt(b)}, ${fmt(d)})\npersistence ${d === null ? "∞" : fmt(d - b)}` });
     }
     y += n * rowH + gap;
   });
@@ -766,8 +770,8 @@ function torsionTable(x) {
   tb.hidden = false;
   $("#stTitle2").textContent = cl.length ? "비틀림 류" : "비틀림";
   tb.innerHTML = !cl.length ? `<p class="hint">${x.free ? "모든 소수에서 비틀림이 없습니다." : "정수 호몰로지 군에는 비틀림이 없습니다."}</p>`
-    : `<table><thead><tr><th>차수</th><th>위수</th><th>birth</th><th>death</th><th>길이</th></tr></thead><tbody>${cl.slice(0, lim).map(([k, a, b, st]) =>
-      `<tr style="cursor:default">${td("H" + sub(k))}${td(st.map(([q, s], j) => zq(q) + (j ? ` (${fmt(s)}부터)` : "")).join("<br>→ "))}${td(fmt(a))}${td(fmt(b))}${td(b === null ? "∞" : fmt(b - a))}</tr>`).join("")}</tbody></table>
+    : `<table><thead><tr><th>차수</th><th>위수</th><th>birth</th><th>death</th><th>길이</th></tr></thead><tbody>${cl.slice(0, lim).map(([k, a, b0, st, into]) => [k, a, into ? into[0] : b0, st, into, b0]).map(([k, a, b, st, into, b0]) =>
+      `<tr style="cursor:default">${td("H" + sub(k))}${td(st.map(([q, s], j) => zq(q) + (j ? ` (${fmt(s)}부터)` : "")).concat(into ? [`${torInto(into)} (${fmt(b0)}부터)`] : []).join("<br>→ "))}${td(fmt(a))}${td(fmt(b))}${td(b === null ? "∞" : fmt(b - a))}</tr>`).join("")}</tbody></table>
       <h3 style="padding:16px 12px 8px">스케일마다의 군</h3><table><thead><tr><th>차수</th><th>시작</th><th>끝</th><th>비틀림</th></tr></thead><tbody>${rows.slice(0, lim).map(([k, a, b, g]) =>
       `<tr style="cursor:default">${td("H" + sub(k))}${td(fmt(a))}${td(fmt(b))}${td(long(g))}</tr>`).join("")}</tbody></table>`;
   $("#stCap2").textContent = (all > lim ? `류 ${num(all)}개 중 긴 것 ${lim}개. ` : "") + (rows.length ? "여기 없는 스케일에서는 비틀림이 없습니다" + (x.reached !== null ? " (계산한 범위 안에서)." : ".") : "");

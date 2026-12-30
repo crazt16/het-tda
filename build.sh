@@ -3,5 +3,5 @@
 set -e
 cd "$(dirname "$0")/het"
 g++ -O3 -march=native -std=c++17 -pthread -shared -fPIC -o libhet.so het.cpp fph.cpp
-g++ -O3 -march=native -std=c++17 -shared -fPIC -o libhetcyc.so cyc.cpp coch.cpp ztor.cpp
+g++ -O3 -march=native -std=c++17 -pthread -shared -fPIC -o libhetcyc.so cyc.cpp coch.cpp ztor.cpp
 echo "built het/libhet.so het/libhetcyc.so"

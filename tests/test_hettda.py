@@ -1,4 +1,5 @@
 """python tests/test_hettda.py  — 코어와 웹 API 점검 (빌드 후 실행)."""
+import itertools
 import json
 import os
 import sys
@@ -561,7 +562,7 @@ check("torsion: a class followed across scales: Z/4 that turns into Z/2 when the
 
 
 def orders_(cl, t_):
-    return sorted(q for a, b, st in cl for q, x, y in st if x <= t_ < y)
+    return sorted(q for a, b, st, _ in cl for q, x, y in st if x <= t_ < y)
 
 
 # ---- 류 잇기: H1을 마음대로 정한 복합체(원 = 생성원, 원판 = 관계식)에서 층의 랭크를 격자의 지표로 직접 구한 것과 대조
@@ -628,8 +629,54 @@ def saturate_(B, m):
     return ker_(K, m) if K else [[int(i == j) for i in range(m)] for j in range(m)]
 
 
+def pairs_(ed, p):          # (태어난 값, 죽는 값): 삼각형 -> 변 경계 행렬의 짝, F_p
+    nb, piv, out, ix = {}, {}, [], {}
+    for i, (w, a, b) in enumerate(ed):
+        ix[a, b] = i
+        for c in sorted(nb.get(a, set()) & nb.get(b, set())):
+            x = sorted((a, b, c))
+            col = {ix[x[1], x[2]]: 1, ix[x[0], x[2]]: p - 1, ix[x[0], x[1]]: 1}
+            while col:
+                l = max(col)
+                if l not in piv:
+                    q = pow(col[l], -1, p)
+                    piv[l] = {i_: v * q % p for i_, v in col.items()}
+                    out.append((ed[l][0], w))
+                    break
+                q = col[l]
+                for i_, v in piv[l].items():
+                    v = (col.get(i_, 0) - q * v) % p
+                    if v:
+                        col[i_] = v
+                    else:
+                        col.pop(i_, None)
+        nb.setdefault(a, set()).add(b)
+        nb.setdefault(b, set()).add(a)
+    return out
+
+
+def minors_primes(M):       # 관계식 행렬의 소행렬식을 나누는 소수들: 비틀림이 생길 수 있는 소수는 이것뿐
+    out = set()
+    for k in range(1, min(len(M), len(M[0])) + 1):
+        for a in itertools.combinations(range(len(M)), k):
+            for b in itertools.combinations(range(len(M[0])), k):
+                d = sum((-1) ** sum(p[i] > p[j] for i in range(k) for j in range(i + 1, k)) * int(np.prod([M[a[i]][b[p[i]]] for i in range(k)], dtype=object))
+                        for p in itertools.permutations(range(k)))
+                out |= set(zlink.coprime_base([abs(d)])) if d else set()
+    return out
+
+
+def rel_brute(ed, ts, primes):      # H_1(K_t, K_s; Z)에 비틀림이 있는 t: 어떤 소수에서 b > s, d <= t 인 짝의 수가 Q와 다른 s가 있는 곳
+    Q, on = sorted(pairs_(ed, 2 ** 31 - 1)), set()
+    for p in primes:
+        P = pairs_(ed, p)
+        on |= {t for t in ts if sorted(b for b, d in P if d <= t) != sorted(b for b, d in Q if d <= t)}
+    return on
+
+
 rng_p = np.random.default_rng(8)
-bad_p, n_p, chains, limbs = 0, 0, 0, 0
+bad_r, n_r = 0, 0
+bad_p, n_p, chains, into_n = 0, 0, 0, 0
 for c_ in range(150):
     g_ = int(rng_p.integers(1, 5))
     gens_ = [float(x) for x in rng_p.integers(0, 6, g_)]
@@ -647,9 +694,20 @@ for c_ in range(150):
     n_, E_ = pres_complex(gens_, rels_)
     ed_ = sorted((t, a, b) for (a, b), t in E_.items())
     a_ = [np.ascontiguousarray(np.array([x[i] for x in ed_], dt)) for i, dt in ((1, np.int32), (2, np.int32), (0, float))]
-    ev_ = _zrun(n_, a_[0], a_[1], a_[2], 1, 10 ** 7, 10 ** 9)[3]
+    ev_ = _zrun(n_, a_[0], a_[1], a_[2], 1, 10 ** 7)[3]
     cl_, bs_ = zlink.link([(t, ds, M) for _, t, _, ds, M in ev_], np.inf)
-    chains += any(len(set(e)) > 1 for _, _, e in cl_)
+    if c_ < 40:
+        ts_ = sorted(set(gens_) | {t for t, _ in rels_})
+        now, got_ = {t: r_ for _, t, r_, _, _ in ev_}, set()
+        cur_ = 0
+        for t in ts_:
+            cur_ = now.get(t, cur_)
+            if cur_:
+                got_.add(t)
+        want_ = rel_brute(ed_, ts_, minors_primes([v for _, v in rels_]))
+        n_r += len(ts_)
+        bad_r += got_ != want_
+    chains += any(len(set(e)) > 1 for _, _, e, _ in cl_)
     ts_ = sorted(set(gens_) | {t for t, _ in rels_})
     B_ = {t: [c for x, c in rels_ if x <= t] for t in ts_}
     S_t = {t: saturate_(B_[t], g_) for t in ts_}
@@ -665,16 +723,31 @@ for c_ in range(150):
                         q //= p
                         k += 1
                     n_p += 1
-                    bad_p += k != sum(pp == p and b <= s_ and len(e) > j and e[j] > t_ for pp, b, e in cl_)
-check(f"torsion: linking across scales = ranks of p^j T_s -> p^j T_t / p^(j+1) T_t, {n_p} ranks, {chains} complexes whose classes change order",
-      bad_p == 0 and chains > 5, bad_p)
+                    bad_p += k != sum(pp == p and b <= s_ and len(e) > j and e[j] > t_ for pp, b, e, _ in cl_)
+                # 아직 0이 아닌 류의 수 = im(T_s -> T_t) / im(T_s' -> T_t)의 생성원 수 (s'은 s 바로 앞)
+                lo_ = S_t[ts_[ts_.index(s_) - 1]] if ts_.index(s_) else []
+                far = [[p ** 9 * x for x in r] for r in S_t[t_]] + B_[t_] + lo_
+                q, k = hnf_(far + [[p * x for x in r] for r in S_t[s_]]) // hnf_(far + S_t[s_]), 0
+                while q > 1:
+                    q //= p
+                    k += 1
+                n_p += 1
+                bad_p += k != sum(pp == p and b == s_ and (e[0] if tail is None else tail[0]) > t_ for pp, b, e, tail in cl_)
+                into_n += s_ == t_ and sum(pp == p and b == s_ and tail is not None for pp, b, e, tail in cl_)
+check(f"torsion: linking across scales = ranks of p^j T_s -> p^j T_t / p^(j+1) T_t, {n_p} ranks, {chains} complexes whose classes change order, {into_n} classes that become multiples of others",
+      bad_p == 0 and chains > 5 and into_n > 5, bad_p)
+check(f"torsion: relative torsion (where the barcode can depend on the field) = pairs over every possible prime against Q, {n_r} scales with many ties", bad_r == 0, bad_r)
+t_in = torsion(hettda.analyze(samples.torsion_into(), kind="distance", maxdim=1, threshold=0.8))["classes"][1]
+f3 = (0.2, 0.3, 0.45, 0.6)
+check("torsion: Z/3 that becomes 3 times a new Z/9 at 0.3 and dies at 0.45", t_in == [(f3[1], f3[3], [(9, f3[1], f3[2]), (3, f3[2], f3[3])], None),
+                                                                                (f3[0], f3[1], [(3, f3[0], f3[1])], (f3[2], 3, 9))], t_in)
 q1_, q2_ = 1000000007, 1000000000039          # 나눌 수 없는 큰 수: 서로소 수로만 다뤄도 같은 답
 big1, big2 = (1 << 89) - 1, (1 << 107) - 1
 check("torsion: factoring (Pollard rho) and the unfactored fallback", zlink.coprime_base([q1_ * q2_, 4 * q1_ ** 3]) == [2, q1_, q2_]
       and zlink.coprime_base([big1 * big2]) == [big1 * big2]
-      and zlink.link([(0., [big1 * big2], [[]]), (1., [big1], [[1]])], 2.) == ([(big1, 0., [2.]), (big2, 0., [1.])], [big1, big2])
+      and zlink.link([(0., [big1 * big2], [[]]), (1., [big1], [[1]])], 2.) == ([(big1, 0., [2.], None), (big2, 0., [1.], None)], [big1, big2])
       and zlink.link([(0., [big1 * big2], [[]]), (1., [big1 * big2], [[big1]])], 2.)
-      == ([(big1, 0., [1.]), (big2, 0., [2.]), (big1, 1., [2.])], [big1, big2]))
+      == ([(big1, 0., [1.], None), (big2, 0., [2.], None), (big1, 1., [2.], None)], [big1, big2]))
 rng_z = np.random.default_rng(4)
 bad_z, n_z = 0, 0
 for c_ in range(16):

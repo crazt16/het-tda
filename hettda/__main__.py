@@ -99,11 +99,13 @@ def main(argv=None):
                 for t0_, t1_, qs in iv:
                     f.write(f"{k},{t0_!r},{t1_!r},{'+'.join(f'Z/{q}' for q in qs)}\n")
         with open(os.path.join(out, "torsion_classes.csv"), "w", encoding="utf-8") as f:
-            f.write("dim,class,order,start,end\n")     # 류 하나가 위수가 바뀔 때마다 한 줄
+            f.write("dim,class,order,start,end,multiple,of_order\n")     # 류 하나가 위수가 바뀔 때마다 한 줄. 다른 류의 배수가 된 뒤는 multiple, of_order
             for k, cl in tz["classes"].items():
-                for i, (_, _, st_) in enumerate(cl):
+                for i, (_, _, st_, into_) in enumerate(cl):
                     for q, t0_, t1_ in st_:
-                        f.write(f"{k},{i + 1},{q},{t0_!r},{t1_!r}\n")
+                        f.write(f"{k},{i + 1},{q},{t0_!r},{t1_!r},,\n")
+                    if into_ is not None:
+                        f.write(f"{k},{i + 1},,{t1_!r},{into_[0]!r},{into_[1] or ''},{into_[2] or ''}\n")
         summ["torsion"] = {"maxdim": tz["maxdim"], "free": tz["free"], "reached": None if np.isinf(tz["reached"]) else tz["reached"],
                            "intervals": {f"H{k}": len(iv) for k, iv in tz["intervals"].items()},
                            "classes": {f"H{k}": len(cl) for k, cl in tz["classes"].items()}, "t": tz["t"]}
@@ -200,7 +202,7 @@ def main(argv=None):
         else:
             for k, cl in tz["classes"].items():
                 print(f"  H{k}(Z)의 비틀림: " + (", ".join(
-                    f"{class_name(st_)} [{', '.join(f'{x:.4g}' for x in [b] + [s_[2] for s_ in st_])})" for b, e, st_ in cl[:5])
+                    f"{class_name(st_, into_)} [{', '.join(f'{x:.4g}' for x in [b] + [s_[2] for s_ in st_] + ([into_[0]] if into_ else []))})" for b, e, st_, into_ in cl[:5])
                     + (f" 외 {len(cl) - 5}개" if len(cl) > 5 else "") if cl else "없음"))
             if not np.isinf(tz["reached"]):
                 print(f"  (수가 너무 커져 계산량 한도에서 멈춤: 스케일 {tz['reached']:.4g}까지만 계산)")

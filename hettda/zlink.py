@@ -176,8 +176,56 @@ def _independent(cols, b):
     return ind
 
 
+class _Lattice:
+    """Z_(b)^r 안의 격자: 관계식 b^e[l] (좌표 l)과 넣은 벡터들이 만드는 것. 좌표마다 피벗 b^k 하나 (b는 소수처럼 다룹니다)."""
+
+    def __init__(self, b, e, other=None):
+        self.b, self.e = b, e
+        r = len(e)
+        self.row = [list(x) for x in other.row] if other else [[b ** e[l] if i == l else 0 for i in range(r)] for l in range(r)]
+        self.k = list(other.k) if other else list(e)          # row[l]은 좌표 l 앞이 모두 0이고 좌표 l이 b^k[l]
+
+    def add(self, v):
+        """v를 넣습니다 -> 격자가 커졌는지"""
+        b, e, r, grew = self.b, self.e, len(self.e), False
+        v = [x % b ** n for x, n in zip(v, e)]
+        for l in range(r):
+            if not v[l]:
+                continue
+            k, u = 0, v[l]
+            while u % b == 0:
+                u //= b
+                k += 1
+            g = gcd(u, b)
+            if g != 1:
+                raise _Factor(g)
+            row = self.row[l]
+            if k < self.k[l]:                                  # v가 새 피벗, 옛 피벗은 나머지로 계속 내려간다
+                N = b ** max(e)
+                i = pow(u, -1, N)
+                w = [x * i % N for x in v]
+                q = b ** (self.k[l] - k)
+                v = [(x - q * y) % b ** n_ for x, y, n_ in zip(row, w, e)]
+                self.row[l] = [w[m] % b ** e[m] if m != l else b ** k for m in range(r)]
+                self.k[l], grew = k, True
+            else:
+                q = v[l] // b ** self.k[l]
+                v = [(x - q * y) % b ** n_ for x, y, n_ in zip(v, row, e)]
+        return grew
+
+
+def _span(base, vecs, m=0):
+    """base + b^m * vecs"""
+    out = _Lattice(base.b, base.e, base)
+    q = base.b ** m
+    for v in vecs:
+        out.add([q * x for x in v])
+    return out
+
+
 def _link1(steps, end, b):
-    vec, birth, prev, classes = [], [], [], {}    # vec: 살아 있는 원소들(먼저 태어난 것부터)의 지금 군에서의 좌표 mod b
+    """소수 b에서의 류들 -> [(b, 태어난 때, [e1, e2, ...], None 또는 (정말 사라지는 때, 배수의 지수 a, 품은 류의 태어난 때, 그 위수의 지수))]"""
+    born, prev, classes = {}, [], {}     # born: 태어난 때 -> 그때 나타난 류를 (먼저 난 것들을 법으로) 생성하는 원소들의 지금 좌표
     for t, ds, M in steps:
         e = []
         for d in ds:
@@ -191,38 +239,79 @@ def _link1(steps, end, b):
             e.append(k)
         rows = sorted((i for i in range(len(ds)) if e[i]), key=lambda i: -e[i])
         ex = [e[i] for i in rows]
-        new = [[sum(M[i][j] * x for x, j in zip(v, prev)) % b for i in rows] for v in vec]
-        top, cnt, keep = (ex[0] if ex else 0), [], []
-        for j in range(top):                       # 층 j의 좌표는 지수가 j보다 큰 직합 성분들
+        top = ex[0] if ex else 0
+        for x in born:
+            born[x] = [[sum(M[i][j] * z for z, j in zip(v, prev)) % b ** e[i] for i in rows] for v in born[x]]
+        # 층 j의 좌표는 지수가 j보다 큰 직합 성분들. 먼저 난 것부터 독립인 것을 센다
+        order = [(x, v) for x in born for v in born[x]]
+        cnt = []
+        for j in range(top):
             r = sum(x > j for x in ex)
-            ind = _independent([v[:r] for v in new], b)
+            ind = _independent([v[:r] for _, v in order], b)
             c = {}
-            for x, o in zip(birth, ind):
+            for (x, _), o in zip(order, ind):
                 c[x] = c.get(x, 0) + o
             c[t] = r - sum(ind)
             cnt.append(c)
-            if j == 0:
-                keep = ind
+        # 먼저 난 것들을 법으로 아직 0이 아닌 원소들만 남긴다
+        below, zero = {}, _Lattice(b, ex)
+        for x in list(born):
+            below[x], keep, sub = zero, [], _span(zero, born[x], 1)
+            for v in born[x]:
+                if sub.add(v):
+                    keep.append(v)
+            zero = _span(zero, keep)
+            if keep:
+                born[x] = keep
+            else:
+                del born[x]
         for x, cl in classes.items():
             for i, q in enumerate(cl):
-                for j in range(len(q)):
-                    if q[j] is None and (j >= top or i >= cnt[j].get(x, 0)):
-                        q[j] = t
-        vec, birth = [v for v, o in zip(new, keep) if o], [x for x, o in zip(birth, keep) if o]
+                for j in range(len(q["e"])):
+                    if q["e"][j] is None and (j >= top or i >= cnt[j].get(x, 0)):
+                        q["e"][j] = t
+                if q["end"] is None and i >= len(born.get(x, ())):
+                    q["end"] = t
         if top and cnt[0][t]:
-            classes[t] = [[None] * sum(cnt[j][t] > i for j in range(top)) for i in range(cnt[0][t])]
+            classes[t] = [{"e": [None] * sum(cnt[j][t] > i for j in range(top)), "end": None, "into": None} for i in range(cnt[0][t])]
+            born[t], below[t], sub = [], zero, _span(zero, [])
+            for u in ([int(i == q) for q in range(len(rows))] for i in range(len(rows))):
+                sub.add([b * x for x in u])                    # + b T
             for i in range(len(rows)):
                 u = [int(i == q) for q in range(len(rows))]
-                if _independent(vec + [u], b)[-1]:
-                    vec.append(u)
-                    birth.append(t)
+                if sub.add(u):
+                    born[t].append(u)
+        # 이번에 직합 성분이기를 그친, 그러나 0은 아닌 류: 어느 류의 몇 배인가
+        for x, cl in classes.items():
+            new = [q for q in cl if q["e"][0] == t and q["end"] is None]
+            for q in new:
+                q["into"] = _host(b, ex, born, below, x, t, len(new) == 1 and len(born[x]) == 1, cnt)
         prev = rows
-    return [(b, x, [end if q is None else q for q in c]) for x, cl in classes.items() for c in cl]
+    return [(b, x, [end if v is None else v for v in q["e"]],
+             None if q["into"] is None or q["e"][0] is None else (end if q["end"] is None else q["end"],) + q["into"]) for x, cl in classes.items() for q in cl]
+
+
+def _host(b, ex, born, below, x, t, sure, cnt):
+    """x에 난 원소 z = b^a y (먼저 난 것들을 법으로)인 가장 이른 직합 성분 y의 태어난 때와 a, 그 위수의 지수.
+    같은 때 난 류가 여럿이면 (0, None, 0)"""
+    if not sure:
+        return 0, None, 0
+    z, lo, seen = born[x][0], below[x], []
+    for y in born:
+        seen += born[y]
+        if y <= x or not cnt[0].get(y, 0):                     # 지금 직합 성분인 류만
+            continue
+        a = 0
+        while a < ex[0] and not _span(_span(lo, seen, a + 1), [z], 1).add(z):
+            a += 1
+        if a:
+            return a, y, sum(c.get(y, 0) > 0 for c in cnt)
+    return 0, None, 0
 
 
 def link(steps, end):
     """steps: [(t, [d, ...], M), ...], M[i][j] = 앞 군의 j번째 성분에서 이 군의 i번째 성분으로 가는 사상
-    -> ([(p, 태어난 때, [e1, e2, ...]), ...], 쓴 서로소 수들)"""
+    -> ([(p, 태어난 때, [e1, e2, ...], tail), ...], 쓴 서로소 수들). tail은 _link1의 넷째 값"""
     out, used = [], []
     todo = coprime_base([d for _, ds, _ in steps for d in ds])
     while todo:
@@ -233,7 +322,7 @@ def link(steps, end):
         except _Factor as f:
             g = f.args[0]
             todo = coprime_base([g, b // g]) + todo
-    return sorted(out, key=lambda c: (c[1], c[0], [-x for x in c[2]])), sorted(used)
+    return sorted(out, key=lambda c: (c[1], c[0], [-x for x in c[2]], c[3] is not None)), sorted(used)
 
 
 def powers(d, base):
