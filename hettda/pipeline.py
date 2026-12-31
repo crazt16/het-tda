@@ -21,6 +21,7 @@ def default_params(kind="points"):
         "embed_dim": 3, "delay": None, "stride": 1,   # 시계열 지연 임베딩 (delay None: 자기상관으로 고름)
         "graph_mode": "shortest" if kind == "graph" else None,  # shortest: 최단경로 거리 / flag: 변 가중치 그대로
         "threads": 0,
+        "early_stop": "auto",    # F2 및 정수에 공통인 소멸 조건. none으로 끌 수 있습니다.
         "edge_budget": None,      # auto 서브샘플의 변 수 상한 (None: 차수에 따라)
         "keep_edges": False,      # maxdim >= 2일 때 HET가 다듬은 변 목록을 Result.trimmed에 남김 (cup_products가 다시 다듬지 않음)
     }
@@ -113,8 +114,18 @@ def prepare(raw, params=None):
         n, u, v, w = raw["n"], raw["u"], raw["v"], raw["w"]
         mode = p.get("graph_mode") or "shortest"
         if mode == "flag":
-            ww = np.ones(len(u)) if w is None else w
-            out.update(kind="graph", n=n, edges=(u, v, ww), index=np.arange(n), threshold=float(ww.max()),
+            u, v = np.asarray(u), np.asarray(v)
+            ww = np.ones(len(u)) if w is None else np.asarray(w, dtype=float)
+            threshold = float(ww.max(initial=0.))
+            if p.get("threshold") is not None:
+                threshold = float(p["threshold"])
+                if threshold < 0 or not np.isfinite(threshold):
+                    raise ValueError("스케일 상한은 유한한 음이 아닌 값이어야 합니다.")
+                if not np.isfinite(ww).all():
+                    raise ValueError("간선 가중치는 유한해야 합니다.")
+                keep = ww <= threshold
+                u, v, ww = u[keep], v[keep], ww[keep]
+            out.update(kind="graph", n=n, edges=(u, v, ww), index=np.arange(n), threshold=threshold,
                        est_edges=len(u), names=raw.get("names"))
             if w is None:
                 notes.append("가중치가 없는 그래프의 flag 복합체: 모든 변이 값 1에 들어옵니다. 최단경로 거리 모드가 더 많은 정보를 줍니다.")
@@ -283,16 +294,19 @@ def run_ph(prep):
     info = {"_keep_edges": True} if p.get("keep_edges") and md >= 2 else {}
     t0 = time.perf_counter()
     thr = prep["threshold"]
-    if prep.get("edges") is not None:
-        u, v, w = prep["edges"]
-        dg = hetph.flag_persistence(prep["n"], u, v, w, maxdim=md, info=info, threads=int(p["threads"]))
-    elif prep.get("points") is not None:
-        dg = hetph.vr_persistence(X=prep["points"], maxdim=md, threshold=thr, info=info, threads=int(p["threads"]))
-    else:
-        D = prep["D"]
-        if np.isinf(D).any():
-            D = np.where(np.isinf(D), 2 * thr + 1, D)  # 스케일 상한 밖: 들어오지 않음
-        dg = hetph.vr_persistence(D=D, maxdim=md, threshold=thr, info=info, threads=int(p["threads"]))
+    from .stopping.adapter import stopped_f2
+    dg = stopped_f2(prep, info)
+    if dg is None:
+        if prep.get("edges") is not None:
+            u, v, w = prep["edges"]
+            dg = hetph.flag_persistence(prep["n"], u, v, w, maxdim=md, info=info, threads=int(p["threads"]))
+        elif prep.get("points") is not None:
+            dg = hetph.vr_persistence(X=prep["points"], maxdim=md, threshold=thr, info=info, threads=int(p["threads"]))
+        else:
+            D = prep["D"]
+            if np.isinf(D).any():
+                D = np.where(np.isinf(D), 2 * thr + 1, D)  # 스케일 상한 밖: 들어오지 않음
+            dg = hetph.vr_persistence(D=D, maxdim=md, threshold=thr, info=info, threads=int(p["threads"]))
     info["t_total"] = time.perf_counter() - t0
     kept = info.pop("_kept_edges", None)
     info.pop("_keep_edges", None)
@@ -305,8 +319,8 @@ def run_ph(prep):
                   trimmed=kept)
 
 
-def analyze(data, kind=None, **params):
-    """한 번에: 배열(또는 raw dict) -> Result.  kind: points | distance | timeseries | graph."""
+def prepare_data(data, kind=None, **params):
+    """Convert the public input formats without constructing any simplices."""
     if isinstance(data, dict):
         raw = data
     elif kind == "graph":
@@ -319,4 +333,9 @@ def analyze(data, kind=None, **params):
             A = A[:, None]
         from .io import guess_kind
         raw = {"kind": kind or guess_kind(A), "A": A, "n": A.shape[0]}
-    return run_ph(prepare(raw, params))
+    return prepare(raw, params)
+
+
+def analyze(data, kind=None, **params):
+    """배열 또는 raw dict에서 F2 바코드를 계산합니다. early_stop은 기본 auto입니다."""
+    return run_ph(prepare_data(data, kind, **params))

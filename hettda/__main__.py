@@ -6,6 +6,58 @@ import os
 import sys
 
 
+def _print_stop(meta):
+    if not meta or meta.get("radius") is None:
+        return
+    print(f"  {meta['method']} 조기 종료 r={meta['radius']:.9g}, "
+          f"종료 전 간선 {meta['prefix_edges']:,}/{meta['input_edges']:,}개")
+
+
+def _special_run(a, prep, out, method):
+    """Planning and rational runs must never first build an F2 complex."""
+    from .stopping.adapter import plan_prepared, source
+    summ = {"file": a.file, "kind": prep["kind"], "n": int(prep["n"]), "threshold": float(prep["threshold"]),
+            "notes": prep["notes"], "coefficients": "Q" if a.rational else "F2", "maxdim": a.maxdim}
+    if a.plan:
+        _, _, meta = plan_prepared(prep, method, summ["coefficients"])
+        summ.update(plan_only=True, early_stop=meta)
+        if meta["radius"] is None:
+            print("  종료 반경을 증명하지 못했습니다. 전체 분석 범위가 필요합니다.")
+        name = "plan.json"
+    else:
+        from .rational import rational_persistence
+        q = rational_persistence(source(prep), maxdim=a.maxdim, early_stop=method, threads=a.threads)
+        summ.update({key: q[key] for key in ("early_stop", "edges", "kept", "simplices", "t")})
+        summ["counts"] = {f"H{k}": len(rows) for k, rows in q["bars"].items()}
+        with open(os.path.join(out, "rational.csv"), "w", encoding="utf-8") as f:
+            f.write("dim,birth,death,persistence\n")
+            for k, rows in q["bars"].items():
+                print(f"  H{k}(Q) 막대 {len(rows)}개")
+                for b, e in rows:
+                    f.write(f"{k},{b!r},{e!r},{e-b!r}\n")
+        name = "rational.json"
+    _print_stop(summ["early_stop"])
+    with open(os.path.join(out, name), "w", encoding="utf-8") as f:
+        json.dump(summ, f, ensure_ascii=False, allow_nan=False, indent=1)
+    print("결과", out)
+    return 0
+
+
+def _write_overlap(out, tz, options):
+    from .overlap import torsion_overlap
+    prime, L, lag = options
+    counts = {}
+    with open(os.path.join(out, "torsion_overlap.csv"), "w", encoding="utf-8") as f:
+        f.write("dim,p,long_lag,short_lag,birth,death,birth_exact,death_exact\n")
+        for k in tz["steps"]:
+            rows = torsion_overlap(tz, k, prime, L, lag)
+            counts[f"H{k}"] = len(rows)
+            for b, e in rows:
+                f.write(f"{k},{prime},{L},{lag},{float(b)!r},{float(e)!r},{b},{e}\n")
+    print(f"  토션 교집합 p={prime}, L={L}, ℓ={lag}, 막대 {sum(counts.values())}개")
+    return {"p": prime, "long_lag": str(L), "short_lag": str(lag), "counts": counts}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="hettda", description="HET 기반 TDA 분석 도구")
     sub = ap.add_subparsers(dest="cmd")
@@ -17,6 +69,12 @@ def main(argv=None):
     r.add_argument("file")
     r.add_argument("--kind", choices=["points", "distance", "timeseries", "graph"], help="입력 종류 (기본: 자동)")
     r.add_argument("--maxdim", type=int, default=1)
+    from .stopping import COMMON, SPECTRAL
+    r.add_argument("--early-stop", choices=COMMON + SPECTRAL, help="종료 반경 판정 (기본 auto, 유리수는 lew)")
+    r.add_argument("--plan", action="store_true", help="단체를 만들지 않고 종료 반경만 판정합니다 (plan.json)")
+    r.add_argument("--rational", action="store_true", help="유리수 계수 H1부터 계산합니다 (rational.csv, rational.json)")
+    r.add_argument("--overlap", nargs=3, metavar=("P", "LONG", "SHORT"),
+                   help="정수 비틀림과 두 상의 교집합을 계산합니다 (torsion_overlap.csv). 예: --overlap 5 2 1")
     r.add_argument("--threshold", type=float)
     r.add_argument("--quantile", type=float, help="쌍 거리의 분위수를 스케일 상한으로")
     r.add_argument("--normalize", choices=["none", "zscore", "minmax"], default="none")
@@ -51,6 +109,22 @@ def main(argv=None):
     if a.cmd != "run":
         ap.print_help()
         return 1
+    method = a.early_stop or ("lew" if a.rational else "auto")
+    if not a.rational and method in SPECTRAL:
+        ap.error("abm, lew는 --rational 계산 전용입니다.")
+    if (a.rational or a.plan) and (a.overlap or a.torsion is not None or a.bootstrap or a.cup or a.local
+                                  or a.steenrod or a.cup_length or a.massey or a.orientation):
+        ap.error("--plan 또는 --rational은 구조 계산과 별도로 실행하세요.")
+    if (a.rational or a.plan) and a.maxdim < 1:
+        ap.error("조기 종료 판정과 유리수 계산은 --maxdim 1 이상이 필요합니다.")
+    if a.overlap:
+        from .overlap import parse_overlap
+        try:
+            a.overlap = parse_overlap(*a.overlap)
+        except ValueError as e:
+            ap.error(str(e))
+        if a.torsion is None:
+            a.torsion = 0
     import numpy as np
     from . import features, io as tio, pipeline, significance
     with open(a.file, "rb") as f:
@@ -59,11 +133,14 @@ def main(argv=None):
            "subsample": a.subsample, "subsample_size": a.size, "embed_dim": a.embed_dim, "delay": a.delay, "stride": a.stride,
            "graph_mode": a.graph_mode if raw["kind"] == "graph" else None, "threads": a.threads,
            "keep_edges": bool(a.cup or a.steenrod or a.cup_length or a.massey)}
+    prm["early_stop"] = method
     prep = pipeline.prepare(raw, prm)
-    res = pipeline.run_ph(prep)
-    band = significance.bootstrap_band(prep, res, B=a.bootstrap, alpha=a.alpha) if a.bootstrap > 0 else None
     out = a.out or os.path.splitext(a.file)[0] + "_tda"
     os.makedirs(out, exist_ok=True)
+    if a.plan or a.rational:
+        return _special_run(a, prep, out, method)
+    res = pipeline.run_ph(prep)
+    band = significance.bootstrap_band(prep, res, B=a.bootstrap, alpha=a.alpha) if a.bootstrap > 0 else None
     with open(os.path.join(out, "diagram.csv"), "w", encoding="utf-8") as f:
         f.write("dim,birth,death,persistence" + (",significant" if band else "") + "\n")
         for k, g in enumerate(res.dgms):
@@ -109,6 +186,9 @@ def main(argv=None):
         summ["torsion"] = {"maxdim": tz["maxdim"], "free": tz["free"], "reached": None if np.isinf(tz["reached"]) else tz["reached"],
                            "intervals": {f"H{k}": len(iv) for k, iv in tz["intervals"].items()},
                            "classes": {f"H{k}": len(cl) for k, cl in tz["classes"].items()}, "t": tz["t"]}
+        summ["torsion"]["early_stop"] = tz["early_stop"]
+        if a.overlap:
+            summ["torsion"]["overlap"] = _write_overlap(out, tz, a.overlap)
     if a.steenrod:
         from .steenrod import steenrod_squares
         k_, n_ = a.steenrod
@@ -163,6 +243,9 @@ def main(argv=None):
     with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summ, f, ensure_ascii=False, indent=1)
     print(f"{res.kind}: 점 {res.n}개, 스케일 상한 {res.threshold:.6g}, 변 {res.info.get('edges', '?')}개, {res.info.get('t_total', 0):.2f}초")
+    _print_stop(res.info.get("early_stop"))
+    if a.torsion is not None and tz["early_stop"] != res.info.get("early_stop"):
+        _print_stop(tz["early_stop"])
     for nt in res.notes:
         print("  참고:", nt)
     for k, g in enumerate(res.dgms):

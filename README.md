@@ -1,7 +1,17 @@
 # HET TDA
 
-HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 위에 만든 TDA 분석 도구입니다.
-브라우저에서 쓰는 로컬 웹앱, 명령줄, 파이썬 API 세 가지로 쓸 수 있습니다. 이 버전은 HET v55의 계산 속도를 개선했습니다.
+HET는 Vietoris–Rips와 가중 플래그 필트레이션을 분석하는 로컬 웹앱, 명령줄 도구, Python 라이브러리입니다.
+기본 F₂ 바코드와 함께 유리수 바코드, 정수 토션, 두 시차의 토션 교집합을 계산합니다.
+
+## 조기 종료와 토션 교집합
+
+- **조기 종료**는 고차원 단체를 만들기 전에 그래프에서 이후의 호몰로지 소멸을 증명합니다. F₂와 정수 계산에는 계수에 무관한 조건을, 유리수 계산에는 ABM과 Lew의 스펙트럼 조건도 쓸 수 있습니다.
+- **교집합**은 서로 다른 두 시각에서 출발한 토션 원소의 상이 지금 얼마나 겹치는지를 막대로 표시합니다. 정수 계산에서 얻은 전이행렬을 재사용합니다.
+- 웹앱에서 **조기 종료 H4**, **교집합 X**, **교집합 Y**를 선택해 보세요. X와 Y는 **구조 → 비틀림 · 교집합**에 소수 5, 긴 지연 2, 짧은 지연 1을 넣었을 때 구별됩니다.
+
+[수학적 근거, 예제와 참고문헌](docs/stopping-and-overlap.md) · [재현 스크립트](examples/stop_overlap.py) · [한국어와 영어 소개](https://crazt16.github.io/het/)
+
+**이 브랜치의 Windows 버전**은 [빌드 기록](https://github.com/crazt16/het-tda/actions/workflows/windows.yml?query=branch%3Aperf%2Fhet-persistence)에서 해당 커밋의 `HET-TDA-windows` 아티팩트로 받습니다. GitHub 로그인이 필요할 수 있습니다. [공용 DLL](https://github.com/crazt16/het-tda/tree/windows-dll)은 다른 브랜치의 빌드로도 바뀝니다. DLL만 교체하면 예전 앱에 새 메뉴가 생기지 않으므로 Python 코드와 DLL을 같은 빌드로 맞추세요. 아래 Releases의 정식 버전은 이 브랜치보다 이전일 수 있습니다.
 
 ## 시작
 
@@ -106,6 +116,15 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
 
 ## 명령줄
 
+`examples/stop_overlap.py --out demo`를 Python으로 실행하면 아래 예제 파일이 생깁니다.
+
+    python -m hettda run demo/D.csv --kind distance --maxdim 4 --plan --rational --early-stop abm
+    python -m hettda run demo/D.csv --kind distance --maxdim 4 --rational --early-stop lew
+    python -m hettda run demo/E-X.csv --kind graph --graph-mode flag --maxdim 4 --overlap 5 2 1
+
+종료 반경은 `plan.json`, 유리수 결과는 `rational.csv`와 `rational.json`, 교집합은 `torsion_overlap.csv`에 씁니다.
+`--early-stop none`으로 조기 종료를 끌 수 있습니다. `--overlap`은 정수 계산도 함께 실행합니다.
+
     python -m hettda run examples/torus.csv --maxdim 2 --bootstrap 30
     python -m hettda run examples/lorenz_x.csv --embed-dim 3 --stride 4
     python -m hettda run examples/ring_edges.csv --graph-mode shortest
@@ -124,6 +143,16 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
 옵션은 `python -m hettda run -h`.
 
 ## 파이썬
+
+```python
+from hettda import analyze, rational_persistence, torsion, torsion_overlap, samples
+
+r = analyze(samples.overlap_graph(), kind="graph", graph_mode="flag", maxdim=4)
+z = torsion(r)
+print(torsion_overlap(z, 4, 5, 2, 1))  # [3,5), [4,5)
+q = rational_persistence(samples.six_parts(), kind="distance", maxdim=4, early_stop="abm")
+print(q["bars"][4])  # [(1.0, 1.5)]
+```
 
     import hettda
     res = hettda.analyze(X, maxdim=2)                       # res.dgms[k]: (막대 수, 2), 죽지 않는 막대는 death = inf
@@ -191,6 +220,10 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
 
 ## 점검
 
+    python tests/test_stopping.py
+
+같은 반경에 들어오는 간선, 엄격한 스펙트럼 경계, H₀, 상대 토션, H₆, 교집합의 중복도, 웹 요약과 CLI 파일을 검사합니다.
+
     python tests/test_hettda.py
 
 ### 엔진 속도 비교
@@ -243,7 +276,7 @@ C++ 코경계 축약 = 파이썬 축약,
     het/        HET v55 엔진 (het.cpp, fph.cpp, hetpy.py, hetph.py) + cyc.cpp (대표 사이클), coch.cpp (코경계 축약),
                 ztor.cpp (정수 비틀림)
     hettda/     분석 코드 (pipeline, features, distances, significance, cycles, cup, steenrod, cuplength, massey,
-                orientation, local, torsion), 서버, 웹앱용 요약(structure), 화면(static/)
+                orientation, local, torsion, overlap, rational, stopping), 서버, 웹앱용 요약(structure), 화면(static/)
                 cupbar/  모든 차수의 flag 코호몰로지, cup product와 k겹 곱, Steenrod square, Massey 곱 (F2, 정확)
     examples/   예제 파일
     tests/      점검 스크립트

@@ -310,6 +310,57 @@ def torsion_mix(seed=1):
     return D
 
 
+def six_parts(parts=(190, 190, 190, 190, 190, 50)):
+    """H4 = [1, 1.5) in a 1,000-point metric. At 1.5 the six parts form a join."""
+    labels = np.repeat(np.arange(len(parts)), parts)
+    D = np.where(labels[:, None] == labels[None, :], 2., 1.5)
+    first = np.r_[0, np.cumsum(parts)][:5]
+    i = np.r_[first, first + 1]
+    D[np.ix_(i, i)] = np.where(labels[i, None] == labels[i], 2., 1.)
+    np.fill_diagonal(D, 0.)
+    return D
+
+
+def circles_and_discs(circles, discs, size=4):
+    """H_1을 마음대로 정한 복합체.  circles: 원마다 생기는 값,  discs: [(값, [원마다 감는 수])] -> (꼭짓점 수, 가중 간선들)
+    예: circles_and_discs([1, 2], [(1, [4, 0]), (2, [0, 8]), (2, [2, -4])])   # 1에서 4x = 0,  2에서 8z = 0, 2x = 4z"""
+    E, n, cyc = {}, 1, []
+
+    def e(a, b, t):
+        k = (min(a, b), max(a, b))
+        E[k] = min(E.get(k, np.inf), float(t))
+
+    for t in circles:
+        vs = [0] + list(range(n, n + size - 1))
+        n += size - 1
+        cyc.append(vs)
+        for i in range(size):
+            e(vs[i], vs[(i + 1) % size], t)
+    for t, c in discs:
+        w = [x for g, k in enumerate(c) for _ in range(abs(k)) for x in (cyc[g] if k > 0 else [0] + cyc[g][:0:-1])]
+        m = len(w)
+        for i in range(m):                             # 경계를 따라 고리를 하나 두르고 가운데 점으로 메운다
+            j = (i + 1) % m
+            for a, b in ((n + i, w[i]), (n + i, w[j]), (n + i, n + j), (n + i, n + m)):
+                e(a, b, t)
+        n += m + 1 if m else 0
+    return n, [(a, b, t) for (a, b), t in E.items()]
+
+
+def overlap_graph(same=True, p=5, k=4):
+    """At 3, identify z with x (True) or y (False). Suspend to H_k, then kill at 5."""
+    relations = [(1, [p * p, 0, 0]), (2, [0, p * p, 0]), (2, [0, 0, p]),
+                 (3, [p, 0, 0]), (3, [0, p, 0]), (3, [-1, 0, 1] if same else [0, -1, 1])]
+    n, edges = circles_and_discs([1, 2, 2], relations)
+    for _ in range(k - 1):
+        edges.extend((i, j, 0.5) for i in range(n) for j in (n, n + 1))
+        n += 2
+    centers = range(n, n + k + 2)
+    edges.extend((u, v, 5) for u in centers for v in centers if u < v)
+    edges.extend((v, a, 5) for v in range(n) for i, a in enumerate(centers) if v % (k + 2) != i)
+    return np.asarray(edges, dtype=float)
+
+
 SAMPLES = {
     "circle": ("잡음 낀 원 (점 300)", "points", lambda: circle(), {"maxdim": 1}),
     "two_circles": ("크기가 다른 원 두 개 (점 400)", "points", lambda: two_circles(), {"maxdim": 1}),
@@ -324,6 +375,12 @@ SAMPLES = {
     "torsion_mix": ("비틀림 다섯 가지 (점 1200, 거리행렬)", "distance", lambda: torsion_mix(), {"maxdim": 1, "threshold": 1.3}),
     "torsion_into": ("Z/3이 Z/9 안으로 들어가는 복합체 (꼭짓점 55, 거리행렬)", "distance", lambda: torsion_into(), {"maxdim": 1, "threshold": 0.8}),
     "torsion_chain": ("Z/4가 Z/2로 바뀌는 공간 (점 400, 거리행렬)", "distance", lambda: torsion_chain(), {"maxdim": 1, "threshold": 1.3}),
+    "early_h4": ("조기 종료 H4 (점 1000, 여섯 부분)", "distance", six_parts,
+                 {"maxdim": 4, "early_stop": "best", "subsample": "none"}),
+    "overlap_x": ("교집합 X · z=x (H4, p=5, L=2, ℓ=1)", "graph", lambda: overlap_graph(True),
+                  {"maxdim": 4, "graph_mode": "flag", "early_stop": "auto"}),
+    "overlap_y": ("교집합 Y · z=y (H4, p=5, L=2, ℓ=1)", "graph", lambda: overlap_graph(False),
+                  {"maxdim": 4, "graph_mode": "flag", "early_stop": "auto"}),
     "periodic": ("주기 신호 시계열 (길이 800)", "timeseries", lambda: periodic_series()[:, None], {"maxdim": 1, "embed_dim": 2}),
     "lorenz": ("로렌츠 x(t) 시계열 (길이 6000)", "timeseries", lambda: lorenz()[:, None], {"maxdim": 1, "embed_dim": 3, "stride": 4}),
     "ring_graph": ("고리 네트워크 (꼭짓점 40)", "graph", lambda: ring_graph(), {"maxdim": 1}),
@@ -335,8 +392,9 @@ def make(name):
     label, kind, fn, params = SAMPLES[name]
     A = fn()
     if kind == "graph":
-        raw = {"kind": "graph", "u": A[:, 0].astype(np.int32), "v": A[:, 1].astype(np.int32), "w": None,
-               "n": int(A.max()) + 1, "names": [str(i) for i in range(int(A.max()) + 1)]}
+        raw = {"kind": "graph", "u": A[:, 0].astype(np.int32), "v": A[:, 1].astype(np.int32),
+               "w": A[:, 2] if A.shape[1] > 2 else None, "n": int(A[:, :2].max()) + 1,
+               "names": [str(i) for i in range(int(A[:, :2].max()) + 1)]}
     else:
         raw = {"kind": kind, "A": np.asarray(A, float), "cols": [f"x{j + 1}" for j in range(A.shape[1])], "n": A.shape[0]}
     return label, raw, params

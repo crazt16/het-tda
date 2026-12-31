@@ -2,7 +2,7 @@
 요약으로 바꿉니다. 웹앱의 계산 프로세스(worker)가 부릅니다."""
 import numpy as np
 
-TOOLS = ("cup", "cuplength", "steenrod", "massey", "local", "orientation", "torsion")
+TOOLS = ("cup", "cuplength", "steenrod", "massey", "local", "orientation", "torsion", "rational")
 
 
 def _f(x):
@@ -92,8 +92,25 @@ def run(res, tool, opts=None):
                 "orientable": r["orientable"], "valid_until": _f(r["valid_until"]), "checked_until": _f(r["checked_until"]),
                 "connected_at": _f(r["connected_at"]), "cycle": None if r["cycle"] is None else [int(x) for x in r["cycle"]],
                 "quality": _f(r["quality"]), "edges": int(r["edges"]), "t": float(r["t"]), "threshold": thr}
+    if tool == "rational":
+        from .rational import rational_persistence
+        r = rational_persistence(res, maxdim=_opt(o, "maxdim", int), early_stop=o.get("rule") or "lew")
+        dims = []
+        for k, bars in r["bars"].items():
+            longest = sorted(bars, key=lambda x: -(min(x[1], res.threshold) - x[0]))[:3000]
+            dims.append({"dim": k, "count": len(bars), "bars": _bars(longest)})
+        return {"tool": tool, "dims": dims, **{key: r[key] for key in
+                ("early_stop", "edges", "kept", "simplices", "t", "threshold", "maxdim")}}
     if tool == "torsion":
+        from time import perf_counter
+        from .overlap import parse_overlap, torsion_overlap
         from .torsion import torsion, group_name
+        start = perf_counter()
+        prime = _opt(o, "prime", str)
+        overlap = None
+        if prime is not None:
+            prime, L, lag = parse_overlap(prime, _opt(o, "long_lag", str, 2), _opt(o, "short_lag", str, 1))
+            overlap = {"p": str(prime), "long_lag": str(L), "short_lag": str(lag)}
         r = torsion(res, maxdim=_opt(o, "maxdim", int), threshold=thr)
         lim, dims = 3000, []
         for k in range(1, r["maxdim"] + 1):
@@ -105,6 +122,10 @@ def run(res, tool, opts=None):
                                      for a, b, st, into in r["classes"][k][:lim]],
                          "nclasses": len(r["classes"][k]),
                          "relative": _bars(r["relative"][k]), "unsure": _bars(r["unsure"][k])})
-        return {"tool": tool, "dims": dims, "free": bool(r["free"]), "reached": _f(r["reached"]), "maxdim": r["maxdim"],
-                "edges": r["edges"], "kept": r["kept"], "simplices": r["simplices"], "t": r["t"], "threshold": thr}
+            if overlap:
+                bars = torsion_overlap(r, k, prime, L, lag)
+                longest = sorted(bars, key=lambda x: -(min(x[1], res.threshold) - x[0]))[:lim]
+                dims[-1].update(overlap=_bars(longest), noverlap=len(bars))
+        return {"tool": tool, "dims": dims, "overlap": overlap, "early_stop": r["early_stop"], "free": bool(r["free"]), "reached": _f(r["reached"]), "maxdim": r["maxdim"],
+                "edges": r["edges"], "kept": r["kept"], "simplices": r["simplices"], "t": perf_counter() - start, "threshold": thr}
     raise ValueError("알 수 없는 도구입니다.")

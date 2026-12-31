@@ -149,12 +149,19 @@ async function loadCurrent() {
 }
 
 // ---------- params
+function stopText(c, kept) {
+  if (!c || c.radius == null) return "";
+  const names = { stars: "별 덮개", cone: "원뿔", degree: "차수", radial: "중심 순서", dismantle: "지배 정점", abm: "ABM", lew: "Lew" };
+  const prefix = kept === c.prefix_edges ? "" : ` · 종료 전 간선 ${num(c.prefix_edges)}개`;
+  return ` · ${names[c.method] || c.method} 조기 종료 r=${fmt(c.radius)}${prefix}`;
+}
 function fillParams(d) {
   const p = d.params, f = $("#params");
   for (const el of $$("[name]", f)) {
     const v = p[el.name];
     el.value = v === null || v === undefined ? "" : v;
   }
+  if (!f.early_stop.value) f.early_stop.value = "auto";
   if (!f.graph_mode.value) f.graph_mode.value = "shortest";
   $("#thrMode").value = p.threshold != null ? "value" : p.threshold_quantile != null ? "quantile" : "auto";
   $("#thrVal").value = p.threshold != null ? p.threshold : p.threshold_quantile != null ? p.threshold_quantile : "";
@@ -210,7 +217,7 @@ function renderRun() {
   $("#cancel").hidden = !running;
   const r = d.result;
   $("#runState").textContent = running ? `계산 중… ${Math.round(d.elapsed || 0)}초`
-    : r ? `점 ${num(r.n)}개 · 변 ${num(r.info.edges ?? 0)}개${r.info.trimmed ? ` → 다듬은 뒤 ${num(r.info.kept)}개` : ""} · 스케일 상한 ${fmt(r.threshold)} · ${fmt(r.info.t_total)}초` : "";
+    : r ? `점 ${num(r.n)}개 · 변 ${num(r.info.edges ?? 0)}개${r.info.trimmed ? ` → 다듬은 뒤 ${num(r.info.kept)}개` : ""} · 스케일 상한 ${fmt(r.threshold)} · ${fmt(r.info.t_total)}초${stopText(r.info.early_stop, r.info.trimmed ? r.info.kept : null)}` : "";
   $("#runErr").hidden = !d.error;
   $("#runErr").textContent = d.error || "";
 }
@@ -560,8 +567,12 @@ const TOOLS = [
     opts: [["k", "k", 1, "Sqᵏ"], ["n", "n (Hⁿ에서)", 1, "Hⁿ → Hⁿ⁺ᵏ"], ["threshold", "스케일 상한", "", "비우면 PH와 같음. n+k ≥ 3이면 낮춰야 할 수 있음"]] },
   { key: "massey", name: "삼중 Massey 곱", desc: "고리 셋이 둘씩은 곱이 0인데 셋이 함께 얽힌 경우를 찾습니다 (보로메오 고리 꼴). cup 곱이 못 보는 구조입니다.",
     opts: [["min_persistence", "최소 지속", 0, "이보다 긴 H¹ 막대만 씁니다"], ["threshold", "스케일 상한", "", "비우면 PH와 같음"], ["max_alive", "동시 H¹ 상한", 14, "한 스케일에 살아 있는 H¹ 막대가 이보다 많으면 멈춥니다"]] },
-  { key: "torsion", name: "비틀림 (정수 계수)", desc: "고리를 여러 번 돌아야 비로소 메워지는 구멍(Z/2, Z/3, Z/4 …)을 모든 소수에서 한 번에 찾고, 언제 나타나 언제 사라지는지 막대로 잇습니다. 없으면 바코드가 어떤 체로 계산해도 같다는 증명이 됩니다.",
-    opts: [["maxdim", "최고 차수", "", "비우면 PH와 같음"], ["threshold", "스케일 상한", "", "비우면 PH와 같음"]] },
+  { key: "torsion", name: "비틀림 · 교집합", desc: "정수 호몰로지의 비틀림을 모든 소수에서 추적합니다. p를 입력하면 L만큼 전의 비틀림과 ℓ만큼 전의 p로 소멸하는 원소들이 현재 어디서 만나는지 막대로 보여줍니다.",
+    opts: [["maxdim", "최고 차수", "", "비우면 PH와 같음"], ["threshold", "스케일 상한", "", "비우면 PH와 같음"],
+           ["prime", "교집합 소수 p", "", "비우면 정수 비틀림만 계산. 교집합 X와 Y 예제는 5를 사용합니다."],
+           ["long_lag", "긴 지연 L", 2, "스케일 단위, L ≥ ℓ"], ["short_lag", "짧은 지연 ℓ", 1, "스케일 단위, ℓ ≥ 0"]] },
+  { key: "rational", name: "유리수 호몰로지", desc: "H₁부터 유리수 계수 바코드를 계산합니다. 스펙트럼 조건은 종료 반경만 정하며 정수 비틀림에는 적용하지 않습니다.",
+    opts: [["maxdim", "최고 차수", "", "1–6, 비우면 PH와 같음"], ["rule", "종료 조건", "lew", "ABM과 Lew는 꼭짓점 1,200개 이하에서만 시도합니다."]] },
   { key: "local", name: "국소 호몰로지", desc: "점마다 둘레가 몇 차원 다양체처럼 생겼는지 봅니다. 갈라지는 곳, 두 판이 엇갈리는 곳(특이점), 경계를 찾습니다.", needs: "geom",
     opts: [["r", "반지름 r", "", "비우면 자동 제안값"], ["eps", "스케일 eps", "", "비우면 r"], ["window", "창 (0–1)", 0.5, "창 [window·eps, eps] 내내 사는 막대만 셉니다"], ["centers", "중심점 수", "", "비우면 2000점 이하는 전부, 아니면 1000개"]] },
   { key: "orientation", name: "방향성 (w1)", desc: "점구름이 곡면 같은 다양체일 때, 접틀을 따라 돌다 방향이 뒤집히는 고리를 찾습니다 (뫼비우스 띠, 클라인 병). 특이점이 섞이면 판정하지 않습니다.", needs: "points",
@@ -595,10 +606,13 @@ function stVerdict(t, x) {
     case "cuplength": return `최대 cup-length ${x.max}`;
     case "steenrod": return n ? `Sq${sup(x.k)}: H${sup(x.n)}→H${sup(x.n + x.k)} 막대 ${n}개${top}` : `Sq${sup(x.k)}: H${sup(x.n)}→H${sup(x.n + x.k)} = 0`;
     case "massey": return n ? `Massey 곱 막대 ${n}개${top}` : "삼중 Massey 곱 없음";
+    case "rational": return `H₁–H${sub(x.maxdim)}(ℚ) · 막대 ${num(x.dims.reduce((s, d) => s + d.count, 0))}개`;
     case "torsion": {
       const have = x.dims.filter((d) => d.count);
-      const part = x.reached !== null ? ` (스케일 ${fmt(x.reached)}까지만 계산)` : "";
-      if (!have.length) return x.free ? `모든 소수에서 비틀림 없음 (H${sub(1)}${x.maxdim > 1 ? "–H" + sub(x.maxdim) : ""})` : "군에는 비틀림 없음, 사상에만 있음" + part;
+      const part = (x.overlap ? ` · 교집합 ${num(x.dims.reduce((n, d) => n + d.noverlap, 0))}개` : "") +
+        (x.reached !== null ? ` (스케일 ${fmt(x.reached)}까지만 계산)` : "");
+      if (!have.length) return (x.free ? `모든 소수에서 비틀림 없음 (H${sub(1)}${x.maxdim > 1 ? "–H" + sub(x.maxdim) : ""})` :
+        x.dims.some((d) => d.relative.length) ? "군의 비틀림 없음, 상대군에 비틀림 있음" : "관측한 범위에서 군의 비틀림 없음") + part;
       return have.map((d) => {
         const qs = [...new Set(d.classes.map((c) => torName(c[2], c[3])))];
         return `H${sub(d.dim)}: ${qs.slice(0, 5).join(", ")}${qs.length > 5 ? " …" : ""}`;
@@ -633,11 +647,13 @@ function renderStruct() {
   for (const [name, label, def, title] of t.opts) {
     const l = document.createElement("label");
     l.className = "field sm";
-    l.innerHTML = `<span></span><input type="number" step="any">`;
+    l.innerHTML = name === "rule" ? `<span></span><select>
+      <option value="lew">Lew</option><option value="abm">ABM</option><option value="best">여러 조건 비교</option>
+      <option value="none">끄기</option></select>` : `<span></span><input type="number" step="any">`;
     $("span", l).textContent = label;
-    const inp = $("input", l);
+    const inp = $("input,select", l);
     inp.value = o[name] !== undefined ? o[name] : def;
-    inp.placeholder = def === "" ? "자동" : "";
+    inp.placeholder = name === "prime" ? "끄기" : def === "" ? "자동" : "";
     if (title) inp.title = title;
     inp.oninput = () => { o[name] = inp.value; };
     opts.append(l);
@@ -657,7 +673,7 @@ function renderStruct() {
 function drawStruct() {
   const r = res(), x = (r.structure || {})[S.stTool], t = TOOLS.find((q) => q.key === S.stTool);
   $("#stTitle").textContent = t.name;
-  $("#stMeta").textContent = x ? `${fmt(x.t)}초` + (x.kept !== undefined ? ` · 변 ${num(x.edges)} → ${num(x.kept)}` : "") : "";
+  $("#stMeta").textContent = x ? `${fmt(x.t)}초` + (x.kept !== undefined ? ` · 변 ${num(x.edges)} → ${num(x.kept)}` : "") + stopText(x.early_stop, x.kept) : "";
   const side = $("#cvStructSide"), table = $("#stTable");
   side.hidden = false; table.hidden = true; $("#stHint").textContent = ""; $("#stCap2").textContent = "";
   stHit = [];
@@ -688,11 +704,22 @@ function drawStruct() {
     drawGroups($("#cvStruct"), groups.filter((g) => g.bars.length || !g.faint), mx);
     $("#stCap").textContent = "Iᵏ Hᴺ는 Hᴺ 가운데 곱 k개로 만들어지는 부분입니다 (I¹은 Hᴺ 자체, 흐리게). 가장 큰 k가 cup-length입니다.";
     drawClMap(x);
+  } else if (S.stTool === "rational") {
+    const groups = x.dims.flatMap((d) => [{ ...faint(d.dim), label: `H${sub(d.dim)}(F₂)` }, { label: `H${sub(d.dim)}(ℚ)`, bars: d.bars, col: dimColor(d.dim) }]);
+    drawGroups($("#cvStruct"), groups, mx);
+    $("#stCap").textContent = "흐린 막대는 기존 F₂ 계산, 진한 막대는 유리수 계수의 결과입니다. " +
+      (x.early_stop.radius == null ? "조기 종료를 적용하지 않았습니다." : `종료 반경 전에 단체 ${num(x.simplices)}개를 처리했습니다.`);
+    table.hidden = false;
+    side.hidden = true;
+    $("#stTitle2").textContent = "유리수 바코드";
+    table.innerHTML = fieldTable(x.dims, "bars", "count");
+    fieldExport(x, "bars", "count");
   } else if (S.stTool === "torsion") {
     const groups = [];
     for (const d of x.dims) {
       groups.push({ label: `H${sub(d.dim)}`, bars: r.dgms[d.dim] || [], col: dimColor(d.dim), faint: true, missing: d.dim >= r.dgms.length });
       if (d.classes.length) groups.push({ label: "비틀림", bars: d.classes.map(([a, b, st, into]) => [a, into ? into[0] : b, st, into, b]), col: dimColor(d.dim) });
+      if (d.overlap?.length) groups.push({ label: `교집합 H${sub(d.dim)}`, bars: d.overlap, col: css("--ink") });
     }
     drawGroups($("#cvStruct"), groups, mx);
     const rel = x.dims.filter((d) => d.relative.length), uns = x.dims.reduce((s, d) => s + d.unsure.length, 0);
@@ -702,6 +729,14 @@ function drawStruct() {
       + (uns ? ` 수가 너무 커서 그런지 가리지 못한 곳이 ${uns}군데 있습니다.` : "")
       + (x.reached !== null ? ` 수가 너무 커져 계산량 한도에서 멈췄습니다: 스케일 ${fmt(x.reached)}까지만 압니다.` : "");
     torsionTable(x);
+    if (x.overlap) {
+      const o = x.overlap, total = x.dims.reduce((n, d) => n + d.noverlap, 0);
+      $("#stCap").textContent += ` 교집합 p=${o.p}, L=${o.long_lag}, ℓ=${o.short_lag}에서 막대 ${num(total)}개가 나왔습니다. 중복된 구간도 각각 셉니다.`;
+      $("#stTitle2").textContent = "교집합과 비틀림 류";
+      table.insertAdjacentHTML("afterbegin", `<h3 style="padding:12px">교집합 · F${sub(o.p)}</h3>` +
+        fieldTable(x.dims, "overlap", "noverlap") + '<h3 style="padding:12px">비틀림 류</h3>');
+      fieldExport(x, "overlap", "noverlap");
+    }
   } else if (S.stTool === "local") {
     drawCounts($("#cvStruct"), x);
     $("#stCap").textContent = `중심점 ${num(x.centers.length)}개의 판정입니다. 반지름 r = ${fmt(x.r)}, 창 [${fmt(x.window * x.eps)}, ${fmt(x.eps)}], 공 하나에 점 ${num(x.ball[0])}개(중앙값). 판정이 대부분 '경계'면 r이 표본 간격에 비해 작고, 대부분 '특이점'이면 너무 큽니다.`;
@@ -762,6 +797,41 @@ function barTable(x, srcText, srcHead) {
     `<tr style="cursor:default"><td>${i + 1}</td><td>${fmt(b)}</td><td>${fmt(d)}</td><td>${d === null ? "∞" : fmt(d - b)}</td>${srcHead ? `<td>${x.sources && x.sources[i] ? srcText(x.sources[i]) : ""}</td>` : ""}</tr>`).join("")}</tbody></table>`
     : `<p class="hint">막대가 없습니다.</p>`;
   $("#stCap2").textContent = x.bars.length > lim ? `막대 ${num(x.bars.length)}개 중 긴 것 ${lim}개.` : "";
+}
+function fieldExport(x, key, countKey) {
+  const cap = $("#stCap2"), o = x.overlap;
+  const total = x.dims.reduce((n, d) => n + d[countKey], 0);
+  if (key === "overlap") cap.textContent = "교집합 표는 중복 구간을 별개로 표시합니다.";
+  if (!total) return;
+  if (x.dims.some((d) => d[key].length < d[countKey])) {
+    cap.textContent += " 화면에는 차수별 최대 3,000개를 보냅니다. 전체 CSV는 명령줄로 저장하세요.";
+    return;
+  }
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = o ? "교집합 CSV" : "유리수 CSV";
+  button.onclick = () => {
+    const header = o ? "dim,p,long_lag,short_lag,birth,death" : "dim,birth,death,persistence";
+    const rows = x.dims.flatMap((d) => d[key].map(([b, e]) => o
+      ? [d.dim, o.p, o.long_lag, o.short_lag, b, e ?? "inf"]
+      : [d.dim, b, e ?? "inf", e === null ? "inf" : e - b]));
+    const file = new Blob([[header, ...rows.map((r) => r.join(",")), ""].join("\r\n")], {type:"text/csv;charset=utf-8"});
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(file);
+    link.download = o ? "torsion_overlap.csv" : "rational.csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  cap.append(" ", button);
+}
+function fieldTable(dims, key, countKey) {
+  const rows = dims.flatMap((d) => d[key].map(([b, e]) => [d.dim, b, e]));
+  const count = dims.reduce((n, d) => n + d[countKey], 0);
+  if (!count) return '<p class="hint">이 조건에서 막대가 없습니다.</p>';
+  const caption = count > 200 ? `<caption>전체 ${num(count)}개 중 200개 표시</caption>` : "";
+  return `<table>${caption}<thead><tr><th>차수</th><th>시작</th><th>끝</th><th>길이</th></tr></thead><tbody>` +
+    rows.slice(0, 200).map(([k, b, e]) => `<tr style="cursor:default"><td>H${sub(k)}</td><td>${fmt(b)}</td><td>${fmt(e)}</td><td>${e === null ? "∞" : fmt(e - b)}</td></tr>`).join("") +
+    "</tbody></table>";
 }
 function torsionTable(x) {
   $("#cvStructSide").hidden = true;
@@ -890,7 +960,7 @@ $("#cvStructSide").addEventListener("mouseleave", hideTip);
 })();
 $("#stRun").onclick = async () => {
   const t = TOOLS.find((x) => x.key === S.stTool), o = S.stOpts[t.key] || {}, opts = {};
-  for (const [name, , def] of t.opts) { const v = o[name] !== undefined ? o[name] : def; if (v !== "" && v !== null && v !== undefined) opts[name] = +v; }
+  for (const [name, , def] of t.opts) { const v = o[name] !== undefined ? o[name] : def; if (v !== "" && v !== null && v !== undefined) opts[name] = ["rule", "prime", "long_lag", "short_lag"].includes(name) ? String(v) : +v; }
   try { await post("/api/structure", { id: S.cur, tool: t.key, opts }); await refresh(); }
   catch (e) { $("#stState").textContent = "⚠ " + e.message; }
 };

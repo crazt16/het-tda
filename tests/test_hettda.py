@@ -630,6 +630,11 @@ def z_torsion(n_, u_, v_, w_, k_, t_):
                 clean &= i not in c
         if not clean:
             continue
+        # ±1 divides every entry. The row and column are clear, so a full
+        # divisibility scan cannot change this Smith pivot or any torsion.
+        if abs(p_) == 1:
+            cols.pop(j)
+            continue
         rem = [r_ for r_, x in P_.items() if r_ != i and x % p_]
         if rem:       # 행 연산: 이 행은 이 열에만 남아 있으므로 나머지만 남긴다
             r_ = rem[0]

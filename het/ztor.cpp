@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
+#include <climits>
 #include <map>
 #include <new>
 #include <string>
@@ -158,7 +160,7 @@ struct Event { int dim; double t; int rel; vector<std::string> tor, map; };
 struct Bar { int dim; double b, d; };
 
 struct Result { double reached = 0; vector<Event> ev; vector<Bar> bars; vector<long long> cnt; long long simplices = 0; vector<long long> upd, elim, ncore; };
-struct Hash {  // sorted vertices (21 bits each) -> index
+struct Hash {  // dimension-specific injective simplex key -> index
   vector<u128> K; vector<int> V; size_t mask = 0, n = 0;
   Hash() { K.assign(1024, 0); V.assign(1024, -1); mask = 1023; }
   static inline size_t h(u128 k) { uint64_t x = (uint64_t)k * 0x9E3779B97F4A7C15ull ^ (uint64_t)(k >> 64) * 0xC2B2AE3D27D4EB4Full; x ^= x >> 29; x *= 0xBF58476D1CE4E5B9ull; return x ^ (x >> 32); }
@@ -277,7 +279,7 @@ struct Level {  // homology in degree k
   struct Ghost { double b; Vec v; }; vector<Ghost> ghosts; bool gdirty = false; int rel = 0;  // 2: not settled
   // witness of relative torsion: x (mod wp, on the coordinates younger than cut) is a torsion class, nonzero mod wp because the functional
   // phi (mod wp) kills every relation but not x.  Both are carried along; a relation with phi != 0 makes phi due for renewal
-  double cut = 0; uint32_t wp = 0; bool phi_ok = false; std::map<int, uint32_t> wx, phi; 
+  double cut = 0; uint32_t wp = 0; bool phi_ok = false; std::map<int, uint32_t> wx, phi;
   void trim(Ghost& g) { size_t z = 0; for (auto& t : g.v) if (val[t.i] > g.b) { if (&g.v[z] != &t) g.v[z] = std::move(t); ++z; } g.v.resize(z); }
   vector<Vec> gens;            // generators of the torsion as of the last value, carried along
   long long n_elim = 0, n_core = 0;
@@ -366,9 +368,12 @@ struct Level {  // homology in degree k
     }
     return !hit;
   }
-  // 0: no new rank, 1: new rank, eliminated directly by a unit (its simplex can be dropped one degree up), 2: new rank otherwise
+  // 0: no new rank, 1: new rank, eliminated directly by a unit (its simplex can be dropped one degree up), 2: new rank otherwise.
+  // 'directly': not after a merge with a core relation.  There the unit belongs to a multiple of y (mod core), and y itself may be
+  // divisible: core 2x5 + x3, 2x3 + x1 and y = 3x3 + x1 = -2x5
   int insert(Vec y, double w, vector<Bar>* bars, int dim) {
     if (wp && phi_ok && !silent) { uint64_t z = 0; for (auto& t : y) { auto it = phi.find(t.i); if (it != phi.end()) z = (z + (uint64_t)it->second * mod_(t.c, wp)) % wp; } if (z) phi_ok = false; }
+    bool merged = false; auto code = [&](bool direct) { return direct && !merged ? 1 : 2; };
     while (!y.empty()) {
       if (any_unit) {
         if (!core.empty()) shrink(y, 1 << 30);
@@ -377,14 +382,14 @@ struct Level {  // homology in degree k
         if (bq >= 0) {  // a younger one that is not much more work: fewer ghosts
           const size_t mo = std::max<size_t>(3 * occ[y[bq].i].size(), 2000); for (int q = (int)y.size() - 1; q > bq; --q) if ((y[q].c == 1 || y[q].c == -1) && !core.count(y[q].i) && occ[y[q].i].size() <= mo) { bq = q; break; }
         }
-        if (bq >= 0) return eliminate(y[bq].i, y, w, bars, dim) ? 1 : 2;
+        if (bq >= 0) return code(eliminate(y[bq].i, y, w, bars, dim));
       }
       const int i = y.back().i; const I c = y.back().c;
       auto it = core.find(i);
       if (it == core.end()) {
-        if (c == 1 || c == -1) return eliminate(i, y, w, bars, dim) ? 1 : 2;
+        if (c == 1 || c == -1) return code(eliminate(i, y, w, bars, dim));
         for (int q = (int)y.size() - 2; q >= 0 && val[y[q].i] == val[i]; --q)  // same value: the order is ours to choose
-          if ((y[q].c == 1 || y[q].c == -1) && !core.count(y[q].i)) return eliminate(y[q].i, y, w, bars, dim) ? 1 : 2;
+          if ((y[q].c == 1 || y[q].c == -1) && !core.count(y[q].i)) return code(eliminate(y[q].i, y, w, bars, dim));
         if (c < 0) for (auto& t : y) t.c = neg(t.c);
         die(i, y, w, bars, dim); shrink(y, i); core.emplace(i, y); ++n_core; dirty = true; return 2;
       }
@@ -393,7 +398,7 @@ struct Level {  // homology in degree k
       if (!(c % a)) { addto(y, neg(c / a), b, t1); continue; }
       I x, z; const I g = egcd(a, c, x, z); Vec nb, ny;
       axpy(b, x, y, z, nb); axpy(y, a / g, b, neg(c / g), ny);
-      core.erase(it);
+      core.erase(it); merged = true;
       if (g == 1) { flight.push_back(&ny); eliminate(i, nb, w, bars, dim); flight.pop_back(); y.swap(ny); }  // ny has no i
       else { shrink(nb, i); core.emplace(i, nb); y.swap(ny); }
     }
@@ -560,6 +565,7 @@ struct Level {  // homology in degree k
 };
 // edges must be sorted by value; degrees 1..p
 template <class Level> static void sweep(int n, int M, const int* U, const int* V, const double* W, int p, long long max_simplices, bool want_bars, Result& R, vector<Level>& L, const vector<vector<pair<double, double>>>* known) {
+  if (p > 6 || n >= (1 << 21) || M > max_simplices) throw TooBig();  // limits of the supported face encodings
   // known[k]: disjoint intervals, in order, on which relative torsion in degree k is already certain
   R = Result();
   vector<size_t> kn(p + 1, 0); auto sure = [&](int k, double w) { if (!known) return false; auto& K = (*known)[k]; while (kn[k] < K.size() && K[kn[k]].second <= w) ++kn[k]; return kn[k] < K.size() && K[kn[k]].first <= w; }; vector<Hash> H(p + 1);  // H[k]: k-simplices, k >= 2 (edges: through the adjacency lists)
@@ -568,7 +574,24 @@ template <class Level> static void sweep(int n, int M, const int* U, const int* 
   auto find = [&](int x) { while (uf[x] != x) x = uf[x] = uf[uf[x]]; return x; };
   vector<int> lk, ea, eb; vector<vector<int>> ladj;
   struct Cl { int v[8]; }; vector<Cl> cur, nxt;
-  auto key = [&](const int* v, int m, int skip) { u128 k = 0; for (int i = 0; i < m; ++i) if (i != skip) k = (k << 21) | (u128)(v[i] + 1); return k; };
+  auto short_key = [](const int* v, int m, int skip) { u128 k = 0; for (int i = 0; i < m; ++i) if (i != skip) k = (k << 21) | (u128)(v[i] + 1); return k; };
+  auto key = [&](const int* v, int m, int skip) -> u128 {
+    if (m - (skip >= 0) <= 6) return short_key(v, m, skip);
+    // A 6-simplex has SEVEN vertices. 7 * 21 would discard 19 high bits.
+    // For small labels use zero-based 18-bit fields (126 bits total).
+    if (n <= (1 << 18)) {
+      u128 bits = 0;
+      for (int i = 0; i < m; ++i) if (i != skip) bits = (bits << 18) | (u128)v[i];
+      return bits;
+    }
+    // The first and last six vertices identify two already indexed 5-faces.
+    // Their union determines the 6-simplex, and face indices are nonnegative ints.
+    int w[7], j = 0;
+    for (int i = 0; i < m; ++i) if (i != skip) w[j++] = v[i];
+    const int a = H[5].get(short_key(w,     6, -1));
+    const int b = H[5].get(short_key(w + 1, 6, -1));
+    return ((u128)(uint32_t)a << 32) | (uint32_t)b;
+  };
   for (int e = 0; e < M; ++e) {
     R.reached = W[e];
     const int a = std::min(U[e], V[e]), b = std::max(U[e], V[e]); const double w = W[e];
@@ -579,6 +602,10 @@ template <class Level> static void sweep(int n, int M, const int* U, const int* 
     { auto &A = adj[a], &B = adj[b]; size_t i = 0, j = 0;
       while (i < A.size() && j < B.size()) { if (A[i].first < B[j].first) ++i; else if (A[i].first > B[j].first) ++j; else { lk.push_back(A[i].first); ea.push_back(A[i].second); eb.push_back(B[j].second); ++i; ++j; } } }
     const int m = (int)lk.size();
+    // Enforce the cap before allocating a whole layer, including the edges
+    // that remain to be visited. Both Z and Q reject a partial barcode.
+    const long long left = max_simplices - R.simplices - (M - e - 1);
+    if (m > left) throw TooBig();
     vector<Bar>* bars = want_bars ? &R.bars : nullptr;
     // triangles
     cur.clear();
@@ -597,7 +624,17 @@ template <class Level> static void sweep(int n, int M, const int* U, const int* 
       cur.resize(m); for (int i = 0; i < m; ++i) cur[i].v[0] = i;
       for (int sz = 2; sz <= p; ++sz) {  // cliques of size sz: (sz+1)-simplices, classes in degree sz
         nxt.clear();
-        for (auto& c : cur) for (int j : ladj[c.v[sz - 2]]) { bool ok = true; for (int q = 0; q + 2 < sz && ok; ++q) ok = std::binary_search(ladj[c.v[q]].begin(), ladj[c.v[q]].end(), j); if (ok) { Cl d = c; d.v[sz - 1] = j; nxt.push_back(d); } }
+        const long long remaining = max_simplices - R.simplices - (M - e - 1);
+        for (const auto& c : cur) for (int j : ladj[c.v[sz - 2]]) {
+          bool ok = true;
+          for (int q = 0; q + 2 < sz && ok; ++q)
+            ok = std::binary_search(ladj[c.v[q]].begin(), ladj[c.v[q]].end(), j);
+          if (!ok) continue;
+          if (static_cast<long long>(nxt.size()) >= remaining) throw TooBig();
+          Cl d = c;
+          d.v[sz - 1] = j;
+          nxt.push_back(d);
+        }
         for (auto& c : nxt) {
           int v[10], f[10], cnt = 0; bool ia = false, ib = false;
           for (int q = 0; q < sz; ++q) { const int x = lk[c.v[q]]; if (!ia && a < x) { v[cnt++] = a; ia = true; } if (!ib && b < x) { v[cnt++] = b; ib = true; } v[cnt++] = x; }
@@ -701,6 +738,16 @@ static int run(int n, int M, const int* U, const int* V, const double* W, int p,
   }
   return 2;
 }
+// The wrapper has already checked for duplicate unordered edges.
+static bool valid_edges(int n, int m, const int* u, const int* v, const double* w, int k, ll cap) {
+  if (n < 0 || n >= (1 << 21) || m < 0 || (m && (!u || !v || !w)) ||
+      k < 1 || k > 6 || cap < 0 || cap > INT_MAX) return false;
+  for (int i = 0; i < m; ++i) {
+    if (u[i] < 0 || u[i] >= n || v[i] < 0 || v[i] >= n || u[i] == v[i] ||
+        !std::isfinite(w[i]) || w[i] < 0 || (i && w[i] < w[i-1])) return false;
+  }
+  return true;
+}
 }  // namespace ztor
 
 
@@ -711,7 +758,9 @@ extern "C" {
 //   "E dim t rel r d1 ... dr m11 m12 ..."   from the value t on the torsion of H_dim is Z/d1 + ... + Z/dr (invariant factors); the matrix
 //        (r rows, one column for each summand of the previous E line of this dim) is the map from the previous group;
 //        rel 1: some H_dim(K_t, K_s; Z), s < t, has torsion; 2: could not tell
-char* het_ztor(int n, int M, const int* u, const int* v, const double* w, int p, long long max_simplices, long long budget, long long hard) {
+char* het_ztor(int n, int M, const int* u, const int* v, const double* w, int p, long long max_simplices, long long budget, long long hard) noexcept try {
+  if (!ztor::valid_edges(n, M, u, v, w, p, max_simplices) || budget < 0 || hard < 0)
+    return nullptr;
   std::string o; ztor::Result R; int mode; ztor::rel_limit = hard;
   for (int e = 1; e < M; ++e) if (!(w[e - 1] <= w[e])) return nullptr;  // not sorted
   try { mode = ztor::run(n, M, u, v, w, p, max_simplices, false, budget, R); } catch (ztor::TooBig&) { mode = 3; } catch (std::bad_alloc&) { mode = 4; }
@@ -720,9 +769,52 @@ char* het_ztor(int n, int M, const int* u, const int* v, const double* w, int p,
   if (mode < 3) for (auto& e : R.ev) { snprintf(b, sizeof b, "E %d %.17g %d %d", e.dim, e.t, (int)e.rel, (int)e.tor.size()); o += b; for (auto* q : {&e.tor, &e.map}) for (auto& d : *q) { o += ' '; o += d; } o += '\n'; }
   char* r = (char*)malloc(o.size() + 1); if (r) memcpy(r, o.c_str(), o.size() + 1);
   return r;
-}
+} catch (...) { return nullptr; }
 void het_ztor_free(char* p) { free(p); }
 }
+// Rational persistence shares the birth-ordered annotation sweep. It does not
+// need the Smith forms at the end of a level. Never fall back to arbitrary
+// unit pivots here; those are valid for torsion but may lose rational bar ages.
+namespace ztor {
+template<class I> struct RationalLevel : Core<I>::Level {
+  template<class S> void finish(int, double, S&, Result&) { this->dirty = this->gdirty = false; }
+};
+template<class I> static void rational(int n, int m, const int* u, const int* v, const double* w,
+                                      int k, ll limit, Result& r) {
+  big_work = 0;
+  big_limit = 1LL << 62;
+  vector<RationalLevel<I>> levels(k + 1);
+  sweep(n, m, u, v, w, k, limit, true, r, levels, nullptr);
+}
+} // namespace ztor
+
+// Release the returned buffer with het_ztor_free, just like het_ztor.
+extern "C" char* het_rational(int n, int m, const int* u, const int* v, const double* w,
+                              int k, long long limit) noexcept {
+  if (!ztor::valid_edges(n, m, u, v, w, k, limit))
+    return nullptr;
+  try {
+    ztor::Result r;
+    int mode = 0;
+    try {
+      try { ztor::rational<ztor::ll>(n, m, u, v, w, k, limit, r); }
+      catch (ztor::Overflow&) { ztor::rational<ztor::Big>(n, m, u, v, w, k, limit, r); }
+    } catch (ztor::TooBig&) { mode = 3; }
+      catch (ztor::Timeout&) { mode = 2; }
+      catch (ztor::Overflow&) { mode = 5; }
+    char line[128];
+    snprintf(line, sizeof line, "M %d %lld\n", mode, r.simplices);
+    std::string text(line);
+    if (!mode) for (const auto& b : r.bars) {
+      snprintf(line, sizeof line, "B %d %.17g %.17g\n", b.dim, b.b, b.d);
+      text += line;
+    }
+    char* out = static_cast<char*>(malloc(text.size() + 1));
+    if (out) memcpy(out, text.c_str(), text.size() + 1);
+    return out;
+  } catch (...) { return nullptr; }
+}
+
 #ifdef ZTOR_MAIN  // stdin: n M p, then u v w.  argv: b (bars), only, budget
 int main(int argc, char** argv) {
   int n, M, p; if (scanf("%d %d %d", &n, &M, &p) != 3) return 1;

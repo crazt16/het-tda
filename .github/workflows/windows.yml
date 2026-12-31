@@ -31,7 +31,7 @@ jobs:
           # of heap temporaries on the stack with MinGW GCC 16. Keep AVX2 SIMD.
           g++ $F -march=x86-64-v3 -mmove-max=128 -o libhet_v3.dll het.cpp fph.cpp
           g++ $F -march=x86-64-v2 -o libhet_v2.dll het.cpp fph.cpp
-          g++ $F -march=x86-64-v2 -o libhetcyc.dll cyc.cpp coch.cpp ztor.cpp
+          g++ $F -march=x86-64-v2 -o libhetcyc.dll cyc.cpp coch.cpp ztor.cpp stop_fast.cpp peel.cpp
           ls -la *.dll
 
       - uses: actions/setup-python@v5
@@ -49,20 +49,25 @@ jobs:
           Expand-Archive py.zip "$root/python"
           python -m pip install --no-compile --only-binary=:all: --target "$root/python/Lib/site-packages" numpy scipy
           Set-Content -Encoding ascii "$root/python/python312._pth" "python312.zip`r`n.`r`nLib\site-packages`r`n..\app"
-          Copy-Item -Recurse het, hettda, examples, tests "$root/app/"
+          Copy-Item -Recurse het, hettda, examples, tests, docs "$root/app/"
           Copy-Item windows/HET-TDA.bat, README.md "$root/"
           Get-ChildItem -Recurse -Directory -Filter __pycache__ $root | Remove-Item -Recurse -Force
           Get-ChildItem -Recurse -Directory -Include tests -Path "$root/python/Lib/site-packages" | Remove-Item -Recurse -Force
 
       - name: Test the bundle (AVX2 build)
         shell: pwsh
-        run: dist\HET-TDA\python\python.exe -X utf8 dist\HET-TDA\app\tests\test_hettda.py
+        run: |
+          dist\HET-TDA\python\python.exe -X utf8 dist\HET-TDA\app\tests\test_hettda.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dist\HET-TDA\python\python.exe -X utf8 dist\HET-TDA\app\tests\test_stopping.py
 
       - name: Test the bundle (fallback build)
         shell: pwsh
         run: |
           $env:HETLIB = (Resolve-Path dist\HET-TDA\app\het\libhet_v2.dll).Path
           dist\HET-TDA\python\python.exe -X utf8 dist\HET-TDA\app\tests\test_hettda.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dist\HET-TDA\python\python.exe -X utf8 dist\HET-TDA\app\tests\test_stopping.py
 
       - name: Launcher starts the server
         shell: pwsh

@@ -15,14 +15,18 @@ H_k(K_t; Z)의 비틀림 부분군을 Z/4 + Z/9 처럼 지수까지 구합니다
 """
 import ctypes
 import time
+from threading import Lock
 
 import numpy as np
 
 import hetpy
 
 from . import cycles
-from .cup import _sorted_edges, _trim2
+from .cup import _trim2
 from .zlink import coprime_base, link, powers
+from .stopping.adapter import plan_edges
+
+_integral_lock = Lock()
 
 
 def prime_powers(d):
@@ -73,7 +77,38 @@ def _run(n, u, v, w, p, max_simplices, budget=0, hard=0):
     return int(mode), float(reached), int(simplices), ev
 
 
-def torsion(res, maxdim=None, threshold=None, threads=0, trim=True, max_simplices=20_000_000, budget=0, exact=False):
+def _filtered_edges(res, p, threshold, threads, trim, method, coefficients):
+    """Always certify on the untrimmed graph, then trim only the strict prefix."""
+    thr = float(res.threshold) if threshold is None else min(float(threshold), float(res.threshold))
+    if not np.isfinite(thr) or thr < 0:
+        raise ValueError("스케일 상한은 유한한 음이 아닌 값이어야 합니다.")
+    if res.n >= 2**21:
+        raise ValueError("현재 정수·유리수 엔진은 꼭짓점 수가 2²¹ 미만이어야 합니다.")
+    nv, u, v, w = cycles.edge_list(res)
+    if len(w) >= 2**31:
+        raise ValueError("정수·유리수 엔진의 간선 수 한도를 넘었습니다.")
+    if thr < float(res.threshold):
+        mask = w <= thr
+        u, v, w = u[mask], v[mask], w[mask]
+    g, cut, meta = plan_edges(nv, u, v, w, p, method, coefficients)
+    _, e = g.prefix(cut.radius)
+    lo, hi, w = e["u"], e["v"], e["w"]
+    if trim and len(lo):
+        # The native integral switch applies to all trimming workers.
+        with _integral_lock:
+            lib = hetpy.load()
+            lib.het_set_integral(1)
+            try:
+                keep = _trim2(res, nv, lo, hi, w, threads, p=p)
+            finally:
+                lib.het_set_integral(0)
+        lo, hi, w = lo[keep], hi[keep], w[keep]
+    order = np.argsort(w, kind="stable")
+    return nv, lo[order], hi[order], w[order], cut, meta
+
+
+def torsion(res, maxdim=None, threshold=None, threads=0, trim=True, max_simplices=20_000_000, budget=0,
+            exact=False, early_stop=None):
     """res (hettda.Result) -> dict
       'intervals' : {k: [(t0, t1, [q, ...]), ...]}  t0 <= t < t1 인 스케일에서 H_k(K_t; Z)의 비틀림이 Z/q들의 직합
                     (q는 소수 거듭제곱). 비틀림이 없는 구간은 빠집니다. t1 = inf: 스케일 상한까지
@@ -88,7 +123,10 @@ def torsion(res, maxdim=None, threshold=None, threads=0, trim=True, max_simplice
       'unsure'    : {k: [(t0, t1), ...]}  'relative'에 들어가는지 가리지 못한 곳. 비틀림이 폭발하는 입력에서 드물게 나옵니다
       'free'      : True면 끝까지 비틀림도 상대 비틀림도 없음: H_1..H_maxdim 바코드가 모든 체에서 같다는 증명
       'reached'   : 여기까지 계산했습니다 (inf: 끝까지)
+      'steps'     : {k: [(t, [d, ...], M), ...]} 각 시각의 순환군 위수와 이전 시각에서 오는 전이행렬
+      'early_stop': 종료 근거, 반경과 종료 전 간선 수. 분할 금지인 같은 시각의 간선 전체를 함께 처리합니다.
       'maxdim', 'edges', 'kept', 'simplices', 't'
+    early_stop을 지정하지 않으면 res의 설정을 따릅니다. abm/lew는 유리수 전용입니다.
     maxdim: H_1..H_maxdim (기본: res의 최고 차수, 최소 1).
     budget: 큰 수(int64를 넘는 수)에 쓸 계산량의 한도. 넘으면 'reached'에서 멈춥니다. 0(기본): 한도 없음.
     exact: True면 'unsure'를 남기지 않고 끝까지 가립니다. 무작위 500점이 넘는 거리행렬 같은 데서는 몇 배 오래 걸릴 수 있습니다."""
@@ -96,33 +134,31 @@ def torsion(res, maxdim=None, threshold=None, threads=0, trim=True, max_simplice
     p = max(1, len(res.dgms) - 1) if maxdim is None else int(maxdim)
     if not 1 <= p <= 6:
         raise ValueError("비틀림의 최고 차수는 1에서 6 사이여야 합니다.")
+    if not isinstance(max_simplices, (int, np.integer)) or not 0 <= max_simplices < 2**31:
+        raise ValueError("단체 수 한도는 0 이상 2³¹ 미만의 정수여야 합니다.")
+    if not isinstance(budget, (int, np.integer)) or not 0 <= budget < 2**63:
+        raise ValueError("연산량 한도를 확인하세요.")
     thr = float(res.threshold) if threshold is None else min(float(threshold), float(res.threshold))
-    nv, u, v, w = cycles.edge_list(res)
-    lo, hi, w = _sorted_edges(u, v, w)
-    m = len(lo)
-    if thr < float(res.threshold):
-        s = w <= thr
-        lo, hi, w = np.ascontiguousarray(lo[s]), np.ascontiguousarray(hi[s]), np.ascontiguousarray(w[s])
-    if trim and len(lo):
-        lib = hetpy.load()
-        lib.het_set_integral(1)
-        try:
-            keep = _trim2(res, nv, lo, hi, w, threads, p=p)
-        finally:
-            lib.het_set_integral(0)
-        lo, hi, w = np.ascontiguousarray(lo[keep]), np.ascontiguousarray(hi[keep]), np.ascontiguousarray(w[keep])
-    o = np.argsort(w, kind="stable")   # ztor는 값 순서의 변을 받습니다
-    lo, hi, w = np.ascontiguousarray(lo[o]), np.ascontiguousarray(hi[o]), np.ascontiguousarray(w[o])
+    method = res.params.get("early_stop", "auto") if early_stop is None else early_stop
+    nv, lo, hi, w, cut, meta = _filtered_edges(res, p, threshold, threads, trim, method, "Z")
+    m = meta["input_edges"]
     mode, reached, simplices, ev = _run(nv, lo, hi, w, p, max_simplices, budget, 0 if exact else 40_000_000)
     if mode == 3:
         raise ValueError(f"다듬은 뒤에도 단체가 {max_simplices:,}개를 넘어 멈췄습니다. 최고 차수나 스케일 상한을 낮추거나 표본을 줄여 보세요.")
     if mode == 4:
         raise MemoryError
     end = reached if mode == 2 else np.inf
-    intervals, relative, unsure, classes = {}, {}, {}, {}
+    intervals, relative, unsure, classes, steps = {}, {}, {}, {}, {}
     for k in range(1, p + 1):
         E = [e for e in ev if e[0] == k]
-        cl, base = link([(t, ds, M) for _, t, _, ds, M in E], end)
+        if mode == 0 and cut.found:
+            # The absolute group dies at the cut. For s < cut <= t the
+            # relative group in degree k is reduced H_(k-1)(K_s).
+            rel = int(k > 1 and bool(intervals[k - 1]))
+            if (E and E[-1][3]) or rel != (E[-1][2] if E else 0):
+                E.append((k, cut.radius, rel, [], []))
+        steps[k] = [(t, ds, M) for _, t, _, ds, M in E]
+        cl, base = link(steps[k], end)
         out = []
         for q, birth, e, tail in cl:
             # e[j]: 위수가 q^(j+1) 아래로 떨어지는 때. 큰 위수부터
@@ -144,6 +180,6 @@ def torsion(res, maxdim=None, threshold=None, threads=0, trim=True, max_simplice
                 else:
                     rel[r].append((t, t1))
         intervals[k], relative[k], unsure[k] = iv, rel[1], rel[2]
-    return {"intervals": intervals, "classes": classes, "relative": relative, "unsure": unsure,
+    return {"steps": steps, "early_stop": meta, "intervals": intervals, "classes": classes, "relative": relative, "unsure": unsure,
             "free": mode == 0 and not any(relative.values()) and not any(unsure.values()), "reached": float(end), "maxdim": p,
             "edges": int(m), "kept": int(len(lo)), "simplices": simplices, "t": time.perf_counter() - t0}

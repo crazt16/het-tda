@@ -47,9 +47,12 @@ from .cuplength import cup_length  # noqa: E402
 from .massey import massey_products  # noqa: E402
 from .orientation import orientability  # noqa: E402
 from .torsion import torsion  # noqa: E402
+from .overlap import torsion_overlap  # noqa: E402
+from .stopping import Graph, plan_stop  # noqa: E402
+from .rational import rational_persistence  # noqa: E402
 
 __all__ = ["analyze", "Result", "prepare", "default_params", "bottleneck", "wasserstein", "betti_curve", "landscape",
            "persistence_image", "summary", "bootstrap_band", "h1_cycle", "cycle", "cup_products",
            "local_homology", "LocalResult", "steenrod_squares",
-           "cup_length", "massey_products", "orientability", "torsion"]
+           "cup_length", "massey_products", "orientability", "torsion", "torsion_overlap", "Graph", "plan_stop", "rational_persistence"]
 __version__ = "1.0"

@@ -407,7 +407,7 @@
 // 1: only certificates that hold over Z (cones, strong collapses, connectivity, attachments): the trimmed filtration
 // then has the same integral homology, torsion included.  The one test it leaves out counts Betti numbers over F2, and
 // links are asked for H_1 only when p >= 2: for p = 1 nothing changes.  Set for a whole process (hettda.torsion).
-static int het_integral = 0;
+static std::atomic<int> het_integral{0};
 extern "C" void het_set_integral(int on) { het_integral = on; }
 
 using std::vector;

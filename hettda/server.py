@@ -521,6 +521,10 @@ def _clean_params(p):
             out[k] = float(out[k])
     if out.get("delay") is not None:
         out["delay"] = int(out["delay"])
+    if "early_stop" in out:
+        from .stopping import COMMON
+        if out["early_stop"] not in COMMON:
+            raise ValueError("조기 종료 방법을 확인하세요. 스펙트럼 판정은 구조 탭의 유리수 전용입니다.")
     if out.get("maxdim") is not None and not 0 <= out["maxdim"] <= 8:
         raise ValueError("최고 차수는 0에서 8 사이여야 합니다.")
     if out.get("threshold") is not None and not out["threshold"] > 0:
