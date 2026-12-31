@@ -69,7 +69,18 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   0입니다. 뫼비우스 띠는 H^2 = 0 이라 Sq^1로는 안 보이지만 여기서는 보입니다. 방향이 뒤집히는 고리도 돌려 줍니다.
   그래프가 다 이어지기(`connected_at`) 전에 접틀 부호가 어긋나면(특이점이 섞였거나 차원이 틀림) "방향 있음"이라 하지 않고
   판정 못 함(`orientable = None`)으로 돌려 줍니다. 두 평면이 엇갈리는 점구름이 그렇습니다.
-- **웹앱의 "구조" 탭**: 위의 여섯 도구(cup, cup-length, Steenrod, Massey, 국소 호몰로지, 방향성)를 계산한 결과에 바로 걸 수
+- **비틀림 (정수 계수)**: 체 하나로 구한 바코드는 Z와 Z/2를 가리지 못합니다. 필트레이션을 정수 위에서 한 번 훑어 스케일마다
+  H_k(K_t; Z)의 비틀림 부분군을 모든 소수에서 지수까지(Z/4, Z/9 …) 구합니다(`hettda/torsion.py`, `het/ztor.cpp`).
+  단체마다 '지금 살아 있는 류'의 좌표로 적은 정수 벡터를 들고 다니므로(정수 위의 annotation) 새 단체의 류가 0인지는 벡터 몇
+  개를 더해 보면 됩니다. 맨 앞 계수가 ±1이면 그 좌표를 소거하고, 아니면 관계식을 핵에 두며, 핵의 스미스 표준형이 비틀림입니다.
+  핵이 끝까지 비어 있으면 **모든 소수에서 비틀림이 없고 바코드가 어떤 체로 계산해도 같다는 증명**입니다(`free`).
+  사영평면과 클라인 병, SO(3)의 H1에서 Z/2, 토러스와 구면에서는 없음으로 나옵니다. 다듬기는 정수에서도 맞는 인증서만
+  쓰게 합니다. 구면 600점 H2까지: 다듬기 뒤 0.07초 (모든 열을 정수로 축약하면 10초).
+  비틀림 류는 스케일 사이로 이어집니다(`classes`, `hettda/zlink.py`): "0.23에 Z/4로 태어나 0.40부터 Z/2, 0.48에 사라짐"처럼.
+  유한 아벨군의 열은 일반으로 막대로 쪼개지지 않지만, 소수 p마다 층 p^j T / p^(j+1) T 는 F_p 벡터공간이라 층마다 바코드가 있고,
+  p를 곱하는 전사 덕분에 태어난 때가 같은 막대끼리 짝이 지어져 류 하나가 (태어난 때, 위수가 p^j 아래로 떨어지는 때들)로 적힙니다.
+  int64를 넘는 수는 크기 제한이 없는 정수로 바꿔 계산합니다.
+- **웹앱의 "구조" 탭**: 위의 일곱 도구(cup, cup-length, Steenrod, Massey, 국소 호몰로지, 방향성, 비틀림)를 계산한 결과에 바로 걸 수
   있습니다. 결과는 PH와 같은 스케일 축 위의 막대로, cup-length는 구간 [a, b]마다의 지도로, 국소 호몰로지는 점마다 색으로,
   방향성은 방향이 뒤집히는 고리로 데이터 위에 그립니다. 따로 뜬 프로세스에서 돌아 취소할 수 있습니다.
 - **코체인 엔진 (C++)**: Steenrod, cup-length, Massey가 쓰는 모든 차수의 코경계 축약을 `het/coch.cpp`(libhetcyc)로 옮겼습니다.
@@ -105,10 +116,11 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
     python -m hettda run t3.csv --maxdim 3 --threshold 1.6 --cup-length 3
     python -m hettda run data.csv --maxdim 2 --massey --massey-min 0.2
     python -m hettda run mobius.csv --orientation
+    python -m hettda run klein.csv --maxdim 2 --torsion          # 정수 비틀림, 모든 소수 한 번에
 
 결과 폴더(`파일이름_tda/`)에 `diagram.csv`, `features.csv`, `summary.json`을 씁니다 (`--cup`이면 `cup.csv`,
 `--local`이면 점마다 type, score, 차수별 막대 수를 적은 `local.csv`, `--steenrod K N`이면 `steenrod.csv`,
-`--cup-length D`이면 `cuplength.csv`, `--massey`면 `massey.csv`도. `--orientation`은 summary.json에 적습니다).
+`--cup-length D`이면 `cuplength.csv`, `--massey`면 `massey.csv`, `--torsion`이면 `torsion.csv`(스케일마다의 군)와 `torsion_classes.csv`(이어진 류)도. `--orientation`은 summary.json에 적습니다).
 옵션은 `python -m hettda run -h`.
 
 ## 파이썬
@@ -168,6 +180,13 @@ HET(정확한 Vietoris–Rips 퍼시스턴트 호몰로지, F2 계수) 엔진 �
   H3 막대가 창보다 늦게 태어납니다. 정육면체 안의 4만 점에서 `window=0.85`, `r=hettda.local.suggest_radius(X, factor=2)`로
   안쪽 점 20개 중 15개가 '3'으로 나왔습니다. 표본이 곡률에 비해 성기면(점 1000개 토러스처럼 공이 관을 감쌀 만큼 r을 키워야
   하는 경우) 대부분 'boundary'로 나옵니다. 시클로옥탄(24차원, 6040점)에서는 기본 r(1.08)이 너무 커서 r = 0.6을 직접 줬습니다.
+- **비틀림**을 막대로 완전히 쪼개는 방법은 일반으로는 없습니다. 여기서는 정확히 정해지는 것만 적습니다: 스케일마다의 군, 층마다의
+  바코드, 그리고 류마다 정말 사라지는 때. 어떤 류가 다른 류의 p배가 되면(Z/3이 새로 생긴 Z/9 안으로 들어가면) "Z/9의 3배"로 이어서
+  적습니다. 같은 때 난 류가 여럿이면 어느 류의 배수인지는 가리키지 못할 수 있습니다.
+- 무작위 거리 행렬처럼 비틀림이 폭발하는 입력에서는 수가 수백 자리까지 커져 느려집니다(H1, 코어 2개에서 450점 5초, 500점 10초,
+  600점 45초쯤). 한도 없이 끝까지 가고, 웹앱에서는 취소할 수 있습니다. 이때 `relative`(체에 따라 바코드가 달라질 수 있는 곳)를 끝내
+  가리지 못한 짧은 구간이 남을 수 있고 `unsure`로 알려 줍니다. `exact=True`면 그것까지 가립니다. 소인수분해가 안 되는 큰 위수는
+  나누지 않은 채로 보여 줍니다. 다듬은 뒤의 단체가 2천만 개를 넘으면 멈추고 알려 줍니다.
 - 웹앱의 데이터와 결과는 서버 메모리에만 있습니다. 서버를 끄면 사라지므로 필요한 것은 내보내 두세요.
 
 ## 점검
@@ -214,14 +233,17 @@ Linux와 macOS에서는 DLL 대신 빌드한 .so 경로를 씁니다. 한 스레
 cup product, Steenrod square(토러스·클라인 병, RP^2와 그 현수들, 모든 단계에서 F2 행렬 계산과 대조),
 cup-length(3-토러스, SO(3)), Massey 곱([[x,y],z] 복합체, 끝나는 막대), 방향성(뫼비우스 띠·원기둥, 클라인 병·토러스),
 C++ 코경계 축약 = 파이썬 축약,
+정수 비틀림(사영평면, Z/3·Z/4·Z/5·Z/9 공간, 클라인 병, 현수; 경계 행렬 전체의 스미스 표준형과 대조. 류 잇기는 H1을 마음대로 정한
+복합체에서 격자의 지표로 구한 층별 랭크, 류가 사라지는 때와 대조. 체에 따라 달라지는 구간은 가능한 모든 소수의 바코드와 대조),
 국소 호몰로지(분기점·교차점·구면, 원뿔 없이 상대 사슬 복합체의 랭크로 센 베티수와 대조),
 파일 읽기, 웹 API(업로드·계산·취소·내보내기·비교·구조 도구)를 확인합니다.
 
 ## 구성
 
-    het/        HET v55 엔진 (het.cpp, fph.cpp, hetpy.py, hetph.py) + cyc.cpp (대표 사이클), coch.cpp (코경계 축약)
+    het/        HET v55 엔진 (het.cpp, fph.cpp, hetpy.py, hetph.py) + cyc.cpp (대표 사이클), coch.cpp (코경계 축약),
+                ztor.cpp (정수 비틀림)
     hettda/     분석 코드 (pipeline, features, distances, significance, cycles, cup, steenrod, cuplength, massey,
-                orientation, local), 서버, 웹앱용 요약(structure), 화면(static/)
+                orientation, local, torsion), 서버, 웹앱용 요약(structure), 화면(static/)
                 cupbar/  모든 차수의 flag 코호몰로지, cup product와 k겹 곱, Steenrod square, Massey 곱 (F2, 정확)
     examples/   예제 파일
     tests/      점검 스크립트

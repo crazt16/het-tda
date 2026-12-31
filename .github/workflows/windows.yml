@@ -31,7 +31,7 @@ jobs:
           # of heap temporaries on the stack with MinGW GCC 16. Keep AVX2 SIMD.
           g++ $F -march=x86-64-v3 -mmove-max=128 -o libhet_v3.dll het.cpp fph.cpp
           g++ $F -march=x86-64-v2 -o libhet_v2.dll het.cpp fph.cpp
-          g++ $F -march=x86-64-v2 -o libhetcyc.dll cyc.cpp coch.cpp
+          g++ $F -march=x86-64-v2 -o libhetcyc.dll cyc.cpp coch.cpp ztor.cpp
           ls -la *.dll
 
       - uses: actions/setup-python@v5

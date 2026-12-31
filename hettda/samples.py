@@ -216,6 +216,100 @@ def ring_graph(n=40, chords=6, seed=0):
     return np.array(sorted((min(a, b), max(a, b)) for a, b in E))
 
 
+def _maxmin(D, n, r):
+    s = [int(r.integers(len(D)))]
+    d = D[s[0]].copy()
+    for _ in range(n - 1):
+        s.append(int(d.argmax()))
+        d = np.minimum(d, D[s[-1]])
+    return D[np.ix_(s, s)]
+
+
+def projective_plane(n=100, seed=0):
+    """사영평면 RP^2 (구면의 대척점을 붙인 것)의 측지 거리행렬: H_1 = Z/2."""
+    r = np.random.default_rng(seed)
+    X = r.normal(size=(6 * n, 3))
+    X /= np.linalg.norm(X, axis=1, keepdims=True)
+    D = np.arccos(np.abs(X @ X.T).clip(0, 1))
+    np.fill_diagonal(D, 0)
+    return _maxmin(np.minimum(D, D.T), n, r)
+
+
+def moore_disc(m, n=150, seed=0, nb=60):
+    """원판의 경계를 원에 m번 감아 붙인 공간(Moore 공간)의 거리행렬: H_1 = Z/m."""
+    from scipy.sparse.csgraph import floyd_warshall
+    r = np.random.default_rng(seed)
+    q, t = np.sqrt(r.random(4 * n)), r.random(4 * n) * 2 * np.pi
+    P = np.c_[q * np.cos(t), q * np.sin(t)]
+    a = 2 * np.pi * np.arange(nb) / nb / m
+    L = np.stack([np.c_[np.cos(a + 2 * np.pi * j / m), np.sin(a + 2 * np.pi * j / m)] for j in range(m)], 1)
+    A = np.linalg.norm(P[:, None, None] - L[None], axis=3).min(2)              # 점에서 경계의 점까지 (붙인 곳 중 가까운 쪽)
+    C = floyd_warshall(np.linalg.norm(L[:, None, :, None] - L[None, :, None, :], axis=4).min((2, 3)))
+    B = np.stack([(A[i] + C).min(1) for i in range(len(P))])
+    D = np.linalg.norm(P[:, None] - P[None], axis=2)
+    D = np.minimum(D, np.stack([(B[i] + A).min(1) for i in range(len(P))]))
+    D = np.minimum(D, D.T)
+    np.fill_diagonal(D, 0)
+    return _maxmin(D, n, r)
+
+
+def torsion_chain(n=400, seed=0, nb=60, hole=0.4):
+    """원 하나에 원판을 4번 감아 붙이고, 극 둘레(각 hole)를 비운 사영평면도 그 원을 따라 붙인 공간의 거리행렬.
+    원의 류는 먼저 Z/4를 만들고, 빈 곳이 메워지는 스케일부터 Z/2가 됩니다."""
+    from scipy.sparse.csgraph import floyd_warshall
+    r = np.random.default_rng(seed)
+    a = 2 * np.pi * np.arange(nb) / nb
+    q, t = np.sqrt(r.random(3 * n)), r.random(3 * n) * 2 * np.pi                    # 반지름 1인 원판, 경계 길이 2pi = 원의 4배
+    X = np.c_[q * np.cos(t), q * np.sin(t)]
+    L = np.stack([np.c_[np.cos((a + 2 * np.pi * j) / 4), np.sin((a + 2 * np.pi * j) / 4)] for j in range(4)], 1)
+    z, t = r.uniform(0, np.cos(hole), 2 * n), r.random(2 * n) * 2 * np.pi               # 반지름 1/2인 반구, 경계 길이 pi = 원의 2배
+    Y = np.c_[np.sqrt(1 - z ** 2) * np.cos(t), np.sqrt(1 - z ** 2) * np.sin(t), z]
+    N = np.stack([np.c_[np.cos((a + 2 * np.pi * j) / 2), np.sin((a + 2 * np.pi * j) / 2), 0 * a] for j in range(2)], 1)
+    arc = lambda u, v: np.arccos((u @ v.T).clip(-1, 1)) / 2
+    A = np.concatenate([np.linalg.norm(X[:, None, None] - L[None], axis=3).min(2), np.minimum(arc(Y, N[:, 0]), arc(Y, N[:, 1]))])
+    C = floyd_warshall(np.linalg.norm(L[:, None, :, None] - L[None, :, None, :], axis=4).min((2, 3)))   # 원 위의 거리 (원판을 지나도 됨)
+    B = np.stack([(x + C).min(1) for x in A])
+    D = np.stack([(x + A).min(1) for x in B])
+    m = len(X)
+    D[:m, :m] = np.minimum(D[:m, :m], np.linalg.norm(X[:, None] - X[None], axis=2))
+    D[m:, m:] = np.minimum(D[m:, m:], arc(Y, Y))
+    D = np.minimum(D, D.T)
+    np.fill_diagonal(D, 0)
+    return _maxmin(D, n, r)
+
+
+def torsion_into():
+    """원 y, z와 원판들을 정해 둔 스케일에 붙인 복합체의 거리행렬: 3y = 0 (0.2), y = 3z (0.3), 3z = 0 (0.45), z = 0 (0.6).
+    y가 만든 Z/3은 0.3에 z의 Z/9 안으로 들어가 3배가 되고, 0.45에 정말 사라집니다."""
+    E, n, circles = {}, 7, [[0, 1, 2, 3], [0, 4, 5, 6]]
+    discs = [(0.2, circles[0] * 3), (0.3, circles[0] + [0, 6, 5, 4] * 3), (0.45, circles[1] * 3), (0.6, circles[1])]
+    for c in circles:
+        E.update({(a, b): 0.1 for a, b in zip(c, c[1:] + c[:1])})
+    for t, w in discs:                 # 경계를 w를 따라 붙인 원판: 고리 하나를 두르고 가운데 점으로 메운다
+        m = len(w)
+        for i in range(m):
+            j = (i + 1) % m
+            E.update({(n + i, w[i]): t, (n + i, w[j]): t, (n + i, n + j): t, (n + i, n + m): t})
+        n += m + 1
+    D = np.full((n, n), 1.0)
+    for (a, b), t in E.items():
+        D[a, b] = D[b, a] = min(D[a, b], t)
+    np.fill_diagonal(D, 0)
+    return D
+
+
+def torsion_mix(seed=1):
+    """서로 멀리 떨어진 다섯 조각: H_1의 비틀림 Z/2, Z/3, Z/4, Z/5, Z/9."""
+    parts = [projective_plane(100, seed)] + [moore_disc(m, n, seed + m) for m, n in ((3, 150), (4, 200), (5, 250), (9, 500))]
+    N = sum(map(len, parts))
+    D = np.full((N, N), 10.0)
+    o = 0
+    for p in parts:
+        D[o:o + len(p), o:o + len(p)] = p
+        o += len(p)
+    return D
+
+
 SAMPLES = {
     "circle": ("잡음 낀 원 (점 300)", "points", lambda: circle(), {"maxdim": 1}),
     "two_circles": ("크기가 다른 원 두 개 (점 400)", "points", lambda: two_circles(), {"maxdim": 1}),
@@ -226,6 +320,10 @@ SAMPLES = {
     "mobius": ("뫼비우스 띠 (점 1500, 3차원)", "points", lambda: mobius(), {"maxdim": 1}),
     "plane_line": ("평면을 뚫는 직선 (점 3000, 3차원)", "points", lambda: plane_line(), {"maxdim": 1}),
     "so3": ("회전 SO(3) (점 800, 9차원)", "points", lambda: so3(), {"maxdim": 3, "threshold": 2.3}),
+    "rp2": ("사영평면 (점 100, 거리행렬)", "distance", lambda: projective_plane(), {"maxdim": 2}),
+    "torsion_mix": ("비틀림 다섯 가지 (점 1200, 거리행렬)", "distance", lambda: torsion_mix(), {"maxdim": 1, "threshold": 1.3}),
+    "torsion_into": ("Z/3이 Z/9 안으로 들어가는 복합체 (꼭짓점 55, 거리행렬)", "distance", lambda: torsion_into(), {"maxdim": 1, "threshold": 0.8}),
+    "torsion_chain": ("Z/4가 Z/2로 바뀌는 공간 (점 400, 거리행렬)", "distance", lambda: torsion_chain(), {"maxdim": 1, "threshold": 1.3}),
     "periodic": ("주기 신호 시계열 (길이 800)", "timeseries", lambda: periodic_series()[:, None], {"maxdim": 1, "embed_dim": 2}),
     "lorenz": ("로렌츠 x(t) 시계열 (길이 6000)", "timeseries", lambda: lorenz()[:, None], {"maxdim": 1, "embed_dim": 3, "stride": 4}),
     "ring_graph": ("고리 네트워크 (꼭짓점 40)", "graph", lambda: ring_graph(), {"maxdim": 1}),

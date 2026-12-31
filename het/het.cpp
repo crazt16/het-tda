@@ -404,6 +404,12 @@
 #include <immintrin.h>
 #endif
 
+// 1: only certificates that hold over Z (cones, strong collapses, connectivity, attachments): the trimmed filtration
+// then has the same integral homology, torsion included.  The one test it leaves out counts Betti numbers over F2, and
+// links are asked for H_1 only when p >= 2: for p = 1 nothing changes.  Set for a whole process (hettda.torsion).
+static int het_integral = 0;
+extern "C" void het_set_integral(int on) { het_integral = on; }
+
 using std::vector;
 static double het_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 // v44: f(t) for t = 0 .. T-1 on T threads (t = 0 on the caller)
@@ -1355,6 +1361,7 @@ struct Ctx : CtxPre {
     }
     if ((qs & 2) && !connected_local()) return false;
     if (qs & ~15) return false;  // exact Betti numbers only up to degree 2
+    if ((qs & 12) && het_integral) return false;  // Betti numbers over F2 do not exclude odd torsion
     if (qs & 12) {
       int b1 = 0, b2 = 0;
       if (!exact_betti((qs & 8) != 0, b1, b2)) return false;  // too big: unknown -> no
@@ -2996,6 +3003,7 @@ struct Ctx : CtxPre {
     }
     if ((qs & 2) && !connected_local()) return false;
     if (qs & ~15) return false;
+    if ((qs & 12) && het_integral) return false;  // Betti numbers over F2 do not exclude odd torsion
     if (qs & 12) {
       int b1 = 0, b2 = 0;
       if (!exact_betti((qs & 8) != 0, b1, b2)) return false;
